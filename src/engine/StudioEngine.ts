@@ -20,8 +20,10 @@ import {
   RenderStats,
   StudioLight,
   MaterialMapSlot,
+  TextureSlot,
 } from '../types/studio';
 import { CAMERA_PRESETS } from '../data/presets';
+import { lightingSetupText, parseLightingSetup, lightingSetupPatch, renderSetupText, parseRenderSetup, setupMaterial, matchingMaterialPatch, sha256, isSelfContainedSetupSource, MAP_FLAGS, RenderSetup } from './render-setup';
 import { cartesianToSpherical, kelvinToRgb, sphericalToCartesian } from '../utils/color';
 
 // Pre-allocated math helpers (zero GC inside animation loop)
@@ -49,8 +51,10 @@ export class StudioEngine {
   private textureManager: PbrTextureManager;
   private readonly pendingTextureUploads = new Map<string, { layer: number }>();
   private importRequest?: object;
+  private setupSceneIdentity?: string;
   private height = new HeightSession();
   private heightRequests = new Map<string, object>();
+  private batchRequests = new Map<string, object>();
   private materialLayerMap = new Map<string, number>();
   private pathTracer: GPUPathTracer;
   private raycaster = new THREE.Raycaster();
@@ -254,7 +258,7 @@ export class StudioEngine {
         orbGroup.position.y,
         orbGroup.position.z,
       );
-      this.callbacks.onLightMoved(this.selectedLightId, azimuth, elevation, distance);
+      this.callbacks.onLightMoved(this.selectedLightId, azimuth, Math.max(6,Math.min(85,elevation)), Math.max(.1,Math.min(100,distance)));
       this.pathTracer.resetAccumulation();
       this.requestDraw();
     });
@@ -550,6 +554,104 @@ export class StudioEngine {
     return this.materials;
   }
 
+  // Portable render settings never serialize private image data or geometry.
+  public saveLightingText(): string {
+    this.assertSetupReady(false);
+    return lightingSetupText({lights:this.lights,settings:this.settings});
+  }
+
+  public openLightingText(text:string) {
+    this.assertSetupReady(false);
+    const patch=lightingSetupPatch({lights:this.lights},parseLightingSetup(text));
+    const settings={...this.settings,...patch.settings} as RayTracerSettings;
+    const lights=patch.lights as StudioLight[];
+    this.syncLights(lights);
+    this.updateSettings(settings);
+    return {lights,settings};
+  }
+
+  private assertSetupReady(full=true) {
+    if(this.disposed||this.sizedJob||this.importRequest||this.pendingTextureUploads.size||this.heightRequests.size||this.batchRequests?.size)throw Error('Wait for the current render, import or map upload.');
+    if(full&&(!this.currentProject||!this.setupSceneIdentity))throw Error('Use a built-in scene or reimport the original GLB, OBJ or STL for a full render setup.');
+    if(full&&(this.camTransitionActive||this.turntable||this.isInteracting))throw Error('Wait for the camera to settle; stop turntable first.');
+  }
+
+  private async setupMapSignatures() {
+    this.assertSetupReady();
+    const project=this.currentProject,materials=this.materials,manager=this.textureManager,fields=this.height.fields;
+    const settings=this.settings,lights=this.lights,identity=this.setupSceneIdentity,layerMap=this.materialLayerMap;
+    const mode=this.renderMode,split=this.splitRatio;
+    const signatures=new Map<string,string>(),heights=new Set<string>();
+    const hashSlice=async(texture:THREE.DataArrayTexture,slice:number)=>{
+      const {data,width,height,depth}=texture.image;
+      if(!data||slice<0||slice>=depth)throw Error('A material map is not available.');
+      const len=data.byteLength/depth;
+      const bytes=new Uint8Array(data.buffer,data.byteOffset+slice*len,len);
+      return `${width}x${height}:${await sha256(bytes)}`;
+    };
+    for(const m of materials) {
+      const parts:string[]=[];
+      if(MAP_FLAGS.some(k=>m[k])){
+        const layer=layerMap.get(m.id);
+        if(layer===undefined||layer<CUSTOM_LAYER_OFFSET)throw Error('A material map is not available for '+m.name+'.');
+        const {slice,modeFlag}=manager.getLayerShaderInfo(layer);
+        parts.push('mode:'+modeFlag,await hashSlice(manager.customAlbedoArray,slice),await hashSlice(manager.customNormalArray,slice),await hashSlice(manager.customRoughMetalArray,slice));
+        if(m.hasCustomEmissive)parts.push(await hashSlice(manager.customEmissiveArray,slice));
+      }
+      if(m.displacementPreview){
+        const field=fields.get(m.id);if(!field)throw Error('Height map is not available for '+m.name+'.');
+        heights.add(m.id);
+        parts.push(`height:${field.width}x${field.height}:${field.bitDepth}:${await sha256(new Uint8Array(field.samples.buffer,field.samples.byteOffset,field.samples.byteLength))}`);
+      }
+      signatures.set(m.id,parts.length?await sha256(new TextEncoder().encode(parts.join('|'))):'none');
+    }
+    this.assertSetupReady();
+    if(project!==this.currentProject||materials!==this.materials||manager!==this.textureManager||fields!==this.height.fields||settings!==this.settings||lights!==this.lights||identity!==this.setupSceneIdentity||layerMap!==this.materialLayerMap||mode!==this.renderMode||split!==this.splitRatio)throw Error('The scene changed during setup verification. Try again.');
+    return {signatures,heights};
+  }
+
+  public async saveRenderSetupText(renderSize:string):Promise<string> {
+    this.assertSetupReady();
+    const {signatures,heights}=await this.setupMapSignatures();
+    const camera={position:this.camera.position.toArray(),target:this.controls.target.toArray(),up:this.camera.up.toArray(),fov:this.camera.fov,zoom:this.camera.zoom};
+    return renderSetupText({scene:this.setupSceneIdentity!,lights:this.lights,settings:this.settings,camera,materials:this.materials.map(m=>setupMaterial(m,signatures.get(m.id)!,heights.has(m.id))),renderMode:this.renderMode,splitRatio:this.splitRatio,renderSize});
+  }
+
+  public async openRenderSetupText(text:string):Promise<Omit<RenderSetup,'materials'> & {materials:MaterialSpec[]}> {
+    this.assertSetupReady();
+    const setup=parseRenderSetup(text);
+    if(setup.scene!==this.setupSceneIdentity)throw Error('Load the matching original scene before opening its render setup.');
+    const {signatures,heights}=await this.setupMapSignatures();
+    const materials=matchingMaterialPatch(this.materials,setup.materials,signatures,heights);
+    const lights=lightingSetupPatch({lights:this.lights},setup).lights as StudioLight[];
+    // All matching and bounds checks finish before mutation. Height owner builds
+    // a complete candidate BVH before committing, so apply materials first.
+    this.updateMaterials(materials);
+    this.syncLights(lights);
+    this.updateSettings(setup.settings);
+    this.setRenderMode(setup.renderMode);
+    this.setSplitRatio(setup.splitRatio);
+    this.setTurntable(false);
+    this.camTransitionActive=false;
+    this.targetCamPos.fromArray(setup.camera.position);
+    this.targetLookAt.fromArray(setup.camera.target);
+    this.targetFov=setup.camera.fov;
+    // Flush any residual orbit damping at the old viewpoint, then install the
+    // exact saved transform. Subsequent updates must not drift the saved camera.
+    const damping=this.controls.enableDamping;
+    this.controls.enableDamping=false;
+    this.controls.update();
+    this.camera.position.copy(this.targetCamPos);
+    this.camera.up.fromArray(setup.camera.up);
+    this.controls.target.copy(this.targetLookAt);
+    this.camera.fov=setup.camera.fov;this.camera.zoom=setup.camera.zoom;
+    this.camera.updateProjectionMatrix();
+    this.controls.update();
+    this.controls.enableDamping=damping;
+    this.pathTracer.resetAccumulation();this.requestDraw();
+    return {...setup,lights,materials:this.materials};
+  }
+
   public getMaterialMapPreview(materialId: string, slot: MaterialMapSlot): string | null {
     const material = this.materials.find((item) => item.id === materialId);
     const layer = this.materialLayerMap.get(materialId)
@@ -562,6 +664,7 @@ export class StudioEngine {
 
   public loadBuiltinProject(id: BuiltinProjectId): MaterialSpec[] {
     this.cancelSizedRender();
+    this.batchRequests?.clear();
     this.importRequest = undefined;
     this.pendingTextureUploads.clear();
     this.textureManager.resetCustomCounter();
@@ -571,11 +674,13 @@ export class StudioEngine {
       this.materialLayerMap.set(mat.id, PRESET_TO_LAYER[mat.texturePreset] ?? 0);
     }
     this.installBuiltProject(built);
+    this.setupSceneIdentity = `builtin:${id}:1`;
     return built.materials;
   }
 
   public async loadCustomFile(file: File): Promise<MaterialSpec[]> {
     this.cancelSizedRender();
+    this.batchRequests?.clear();
     if (this.disposed) throw new Error('Import cancelled: studio closed.');
     const request = {};
     this.importRequest = request;
@@ -583,8 +688,19 @@ export class StudioEngine {
     const layerMap = new Map<string, number>();
     let textureManager: PbrTextureManager | undefined;
     let built: BuiltProject;
+    let setupIdentity: string | undefined;
+    // The actual bytes consumed by the importer are fingerprinted once. External
+    // glTF dependencies are not guaranteed by the JSON file, so only GLB/OBJ/STL
+    // can be used for full setups. Lighting files remain available for every scene.
+    const source = {name:file.name,arrayBuffer:async()=>{
+      const buffer=await file.arrayBuffer();
+      if (isSelfContainedSetupSource(file.name,buffer)) {
+        try{setupIdentity='sha256:'+await sha256(buffer);}catch{/* Import works without secure fingerprinting. */}
+      }
+      return buffer;
+    }} as File;
     try {
-      built = await importModelFromFile(file, this.isSoftwareGl, undefined, layerMap, {
+      built = await importModelFromFile(source, this.isSoftwareGl, undefined, layerMap, {
         isCurrent,
         getTextureManager: () => textureManager = new PbrTextureManager(this.renderer.capabilities.getMaxAnisotropy()),
       });
@@ -604,12 +720,13 @@ export class StudioEngine {
     this.materialLayerMap = layerMap;
     this.pendingTextureUploads.clear();
     this.installBuiltProject(built);
+    this.setupSceneIdentity = setupIdentity;
     previousManager.dispose();
     return built.materials;
   }
 
   private installBuiltProject(built: BuiltProject) {
-    this.height?.restore(); this.heightRequests?.clear();
+    this.height?.restore(); this.heightRequests?.clear(); this.batchRequests?.clear();
     disposeProjectMeshes(this.projectRoot);
     this.projectRoot.clear();
 
@@ -640,6 +757,7 @@ export class StudioEngine {
 
   public cancelMaterialTextureUpload(id: string) {
     this.heightRequests?.delete(id);
+    this.batchRequests?.delete(id);
     const pending = this.pendingTextureUploads.get(id);
     if (!pending) return;
     this.pendingTextureUploads.delete(id);
@@ -650,10 +768,13 @@ export class StudioEngine {
 
   public updateMaterials(materials: MaterialSpec[]) {
     this.cancelSizedRender();
+    for(const id of this.batchRequests?.keys()??[]){
+      if(materials.find(m=>m.id===id)!==this.materials.find(m=>m.id===id))this.batchRequests.delete(id);
+    }
     // Resolve geometry against the immutable source; update ray BVH only after a
     // complete candidate is valid. No accumulation restart can expose half a mesh.
     if(this.currentProject&&this.height?.fields.size) {
-      const keys=['displacementStrength','displacementPreview','uvScale','uvScaleX','uvScaleY','uvOffsetX','uvOffsetY','uvRotation'] as const;
+      const keys=['displacementStrength','displacementMidpoint','displacementPreview','uvScale','uvScaleX','uvScaleY','uvOffsetX','uvOffsetY','uvRotation'] as const;
       const changed=[...this.height.fields.keys()].some(id=>{
         const before=this.materials.find(m=>m.id===id),after=materials.find(m=>m.id===id);
         return !after || keys.some(k=>before?.[k]!==after[k]);
@@ -710,6 +831,95 @@ export class StudioEngine {
     this.requestDraw();
   }
 
+  // Complete source material is staged in a single CPU layer. All decoded
+  // maps and Height must succeed before publishing anything to the selected material.
+  public async applyMaterialSet(materialId:string,set:{
+    name:string, maps:Partial<Record<MaterialMapSlot,File>>,
+    factors?:{color?:string,roughness?:number,metalness?:number,normal?:number,emissive?:number,opacity?:number,displacement?:number,displacementMid?:number},
+    signal?:AbortSignal
+  },merge=false){
+    this.cancelSizedRender();
+    const spec=this.materials.find(m=>m.id===materialId),project=this.currentProject,manager=this.textureManager;
+    if(!spec||!project||this.disposed)throw Error('Material no longer exists.');
+    if(this.importRequest)throw Error('Wait for the new project to finish loading.');
+    if(this.pendingTextureUploads.has(materialId)||this.heightRequests.has(materialId)||this.batchRequests.has(materialId))throw Error('Wait for the current material operation.');
+    const entries=Object.entries(set.maps).filter(([,f])=>!!f);
+    if(!entries.length||entries.some(([slot])=>!['albedo','normal','roughness','metalness','emissive','opacity','displacement'].includes(slot)))throw Error('No supported material maps.');
+    if(entries.reduce((n,[,f])=>n+f!.size,0)>24*1024*1024)throw Error('Material set exceeds 24 MiB.');
+    const f=set.factors??{};
+    const factor=(v:number|undefined,defaultValue:number,max=1,min=0)=>{
+      if(v===undefined)return defaultValue;if(!Number.isFinite(v)||v<min||v>max)throw Error('Invalid material factor.');return v;
+    };
+    const initialLayer=this.materialLayerMap.get(materialId)??0,request={};
+    this.batchRequests.set(materialId,request);
+    const current=()=>!this.disposed&&!set.signal?.aborted&&this.currentProject===project&&this.textureManager===manager&&this.batchRequests.get(materialId)===request&&this.materials.find(m=>m.id===materialId)===spec;
+    const check=()=>{if(!current())throw new DOMException('Material set cancelled.','AbortError');};
+    let allocated:number|undefined,committed=false;
+    try{
+      const meshes=project.meshMap.get(materialId)??[];
+      const uvInfo=analyzeGeometriesUV(meshes.map(m=>m.geometry as THREE.BufferGeometry));
+      const {displacement,...files}=set.maps;
+      const staged=Object.keys(files).length?await manager.stageMaterialMaps(files,merge?initialLayer:0,uvInfo,current):null;
+      check();
+      let field:import('./displacement').HeightField|undefined;
+      if(displacement){if(displacement.size>16*1024*1024)throw Error('Height PNG exceeds 16 MiB.');field=await decodeNomadHeightPNG(new Uint8Array(await displacement.arrayBuffer()),true) as import('./displacement').HeightField;check();}
+      const nextSpec:MaterialSpec=merge?{...spec}:{...spec,texturePreset:'none',color:'#ffffff',roughness:1,metalness:0,normalStrength:1,emissiveIntensity:0,emissiveOpacity:1,surfaceOpacity:1,emissiveColor:undefined,importedEmission:false,alphaCutoff:0,transmission:0,ior:1.5,clearcoat:0,uvScale:1,uvScaleX:1,uvScaleY:1,uvOffsetX:0,uvOffsetY:0,uvRotation:0,
+        hasCustomAlbedo:false,hasCustomNormal:false,hasCustomRoughness:false,hasCustomMetalness:false,hasCustomEmissive:false,hasCustomOpacity:false,displacementPreview:undefined,displacementStrength:0,displacementMidpoint:.5};
+      if(typeof f.color==='string'){if(!/^#[0-9a-f]{6}$/i.test(f.color))throw Error('Invalid material colour.');nextSpec.color=f.color;}
+      else if(files.albedo)nextSpec.color='#ffffff';
+      nextSpec.sourceName=String(set.name||'Material set').slice(0,80);
+      if(files.albedo)nextSpec.hasCustomAlbedo=true;
+      if(files.normal){nextSpec.hasCustomNormal=true;nextSpec.normalStrength=factor(f.normal,1,4);}
+      if(files.roughness){nextSpec.hasCustomRoughness=true;nextSpec.roughness=factor(f.roughness,1);}
+      if(files.metalness){nextSpec.hasCustomMetalness=true;nextSpec.metalness=factor(f.metalness,1);}
+      if(files.emissive){nextSpec.hasCustomEmissive=true;nextSpec.importedEmission=true;nextSpec.emissiveColor='#ffffff';nextSpec.emissiveIntensity=factor(f.emissive,1,6);}
+      if(files.opacity){nextSpec.hasCustomOpacity=true;nextSpec.surfaceOpacity=factor(f.opacity,1);if(!merge)nextSpec.alphaCutoff=0;}
+      if(!merge){
+        if(!files.roughness)nextSpec.roughness=factor(f.roughness,.65);
+        if(!files.metalness)nextSpec.metalness=factor(f.metalness,0);
+        if(!files.opacity)nextSpec.surfaceOpacity=factor(f.opacity,1);
+      }
+      const fields=new Map(this.height.fields);
+      if(field){fields.set(materialId,field);nextSpec.displacementPreview=previewHeight(field);nextSpec.displacementStrength=factor(f.displacement,.25);nextSpec.displacementMidpoint=factor(f.displacementMid,.5);}
+      else if(!merge)fields.delete(materialId);
+      const next=this.materials.map(m=>m.id===materialId?nextSpec:m);
+      let layer=initialLayer;
+      if(staged){
+        if(layer<CUSTOM_LAYER_OFFSET){allocated=manager.allocateCustomLayer('none',Boolean(uvInfo.isAtlas));layer=allocated;}
+        manager.prepareLayerCommit(layer,staged);
+      }
+      check();
+      // No async gap from here until the final publication. Height owner stages
+      // its own geometry/BVH and refuses before committing on failure.
+      if(field||(!merge&&this.height.fields.has(materialId))){
+        this.bvhResult=this.height.update(project,this.projectRoot,next,fields);this.pathTracer.setBVH(this.bvhResult);
+      }
+      if(staged){
+        manager.commitLayerPixels(layer,staged,Boolean(uvInfo.isAtlas));this.materialLayerMap.set(materialId,layer);
+      }else if(!merge){manager.releaseCustomLayer(initialLayer);this.materialLayerMap.set(materialId,0);}
+      committed=true;this.materials=next;
+      syncThreeMaterials(project.meshMap,next,this.settings.clayMode,this.isSoftwareGl,manager,this.materialLayerMap);
+      this.pathTracer.setTextureArrays(manager);this.pathTracer.syncMaterials(next,this.materialLayerMap,manager);this.pathTracer.resetAccumulation();this.requestDraw();
+    }catch(error){if(allocated!==undefined&&!committed)manager.releaseCustomLayer(allocated);if(!current()&&!committed)throw new DOMException('Material set cancelled.','AbortError');throw error;}
+    finally{if(this.batchRequests.get(materialId)===request)this.batchRequests.delete(materialId);}
+  }
+
+  public getSmartWearSource(materialId:string){
+    const spec=this.materials.find(m=>m.id===materialId),project=this.currentProject;
+    if(!spec||!project)throw Error('Choose an active mesh material.');
+    if((spec.displacementStrength??0)>0&&spec.displacementPreview)throw Error('Set Height strength to zero before Smart Wear.');
+    const placement={scaleX:spec.uvScaleX??spec.uvScale,scaleY:spec.uvScaleY??spec.uvScale,offsetX:spec.uvOffsetX??0,offsetY:spec.uvOffsetY??0,rotation:spec.uvRotation??0};
+    if(placement.scaleX!==1||placement.scaleY!==1||placement.offsetX||placement.offsetY||placement.rotation)throw Error('Smart Wear needs identity material placement. Reset mapping first.');
+    const layer=this.materialLayerMap.get(materialId)??0,maps:{albedo?:{width:number,height:number,rgba:Uint8Array},roughness?:{width:number,height:number,rgba:Uint8Array},metalness?:{width:number,height:number,rgba:Uint8Array}}={};
+    if(layer>0){
+      const p=this.textureManager.readLayerPixels(layer);
+      maps.albedo={width:p.size,height:p.size,rgba:p.albedo};
+      maps.roughness={width:p.size,height:p.size,rgba:p.roughMetal};
+      if(spec.hasCustomMetalness)maps.metalness={width:p.size,height:p.size,rgba:p.roughMetal};
+    }
+    return {meshes:project.meshMap.get(materialId)??[],base:{maps,color:spec.color,roughness:spec.roughness,metalness:spec.metalness,placement},token:spec};
+  }
+
   public async uploadMaterialTexture(
     materialId: string,
     slot: MaterialMapSlot,
@@ -719,7 +929,7 @@ export class StudioEngine {
     const spec = this.materials.find((m) => m.id === materialId);
     if(slot==='displacement'){
       if(!spec||!this.currentProject||this.disposed)throw Error('Material is no longer available.');
-      if(this.heightRequests.has(materialId)||this.pendingTextureUploads.has(materialId))throw Error('Wait for this material texture upload to finish.');
+      if(this.heightRequests.has(materialId)||this.pendingTextureUploads.has(materialId)||this.batchRequests?.has(materialId))throw Error('Wait for this material texture upload to finish.');
       const request={},project=this.currentProject;
       this.heightRequests.set(materialId,request);
       const valid=()=>!this.disposed&&this.currentProject===project&&this.heightRequests.get(materialId)===request;
@@ -741,7 +951,7 @@ export class StudioEngine {
     const uvInfo = geoms.length > 0 ? analyzeGeometriesUV(geoms) : undefined;
 
     if (!spec || this.disposed) throw new Error('Material is no longer available.');
-    if (this.pendingTextureUploads.has(materialId)||this.heightRequests?.has(materialId)) throw new Error('Wait for this material texture upload to finish.');
+    if (this.pendingTextureUploads.has(materialId)||this.heightRequests?.has(materialId)||this.batchRequests?.has(materialId)) throw new Error('Wait for this material texture upload to finish.');
     const manager = this.textureManager;
     let layer = this.materialLayerMap.get(materialId) ?? 0;
     const newlyAllocated = layer < CUSTOM_LAYER_OFFSET;
@@ -825,7 +1035,7 @@ export class StudioEngine {
   public async renderSizedPng(width:number,height:number,onProgress:(samples:number,target:number)=>void):Promise<string>{
     const approved=['256x256','384x256','512x512','1024x1024','1280x720','720x1280','1920x1080','1080x1920'];
     if(!approved.includes(width+'x'+height))throw Error('Choose a supported render size.');
-    if(this.sizedJob||this.importRequest||this.pendingTextureUploads.size||this.heightRequests.size)throw Error('Wait for the current render, import or map upload.');
+    if(this.sizedJob||this.importRequest||this.pendingTextureUploads.size||this.heightRequests.size||this.batchRequests.size)throw Error('Wait for the current render, import or map upload.');
     if(this.camTransitionActive||this.turntable||this.isInteracting)throw Error('Wait for the camera to settle; stop turntable first.');
     const job={cancelled:false};this.sizedJob=job;
     const wait=(ms:number)=>new Promise<void>(r=>setTimeout(r,ms));
@@ -1119,7 +1329,7 @@ export class StudioEngine {
     this.disposed = true;
     this.importRequest = undefined;
     this.pendingTextureUploads.clear();
-    this.heightRequests?.clear();this.height?.restore();disposeProjectMeshes(this.projectRoot);
+    this.heightRequests?.clear();this.batchRequests?.clear();this.height?.restore();disposeProjectMeshes(this.projectRoot);
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
     window.clearTimeout(this.interactionCooldownTimer);

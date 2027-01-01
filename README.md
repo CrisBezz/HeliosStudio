@@ -1,10 +1,17 @@
 # Helios Studio
 
-**Release:** 0.1.7
+**Release:** 0.1.8
 
 **Live app:** [https://crisbezz.github.io/HeliosStudio/](https://crisbezz.github.io/HeliosStudio/)
 
 Real-time GPU path tracing and interactive PBR lighting preview studio for 3D modeling workflows on iPad and desktop browsers.
+
+## 0.1.8 — material studio and portable rendering
+- Poly Haven searchable full-set downloads, local Material Maker-inspired procedural generator (ten editable presets, 1K/2K map sets), and reviewed Material Maker / PBR texture ZIP or multi-image import.
+- Reusable material ZIP downloads contain exact prepared PNGs and BoxLab-compatible material factors; import again from Files without browser-cache dependence.
+- Smart Wear: geometry-aware convex edge, cavity, self-AO and dust, private preview and 1K baked color/roughness/metalness; unique UVs and neutral placement required. Other maps retained.
+- Portable render setup files store matching-scene camera, lighting, material controls and render settings. Load the original mesh/model and identical image maps first; model/map data are not embedded. BoxLab-compatible lighting-only files can move between the apps.
+- Renderer remains bounded (eight custom textured materials, 1024px internal maps, 512px emission); 2K source material sets retained in the downloadable ZIP. No arbitrary Material Maker .ptex graph execution.
 
 ## 0.1.7 — BoxLab renderer parity
 - Seven PBR slots: Color, Normal, Roughness, Metalness, Emissive, Opacity and Height. Supported GLB factors/packed maps, independent map uploads and scalar controls. Accept 2K source textures (bounded internal 1024px, 512px emissive; eight custom material slots).

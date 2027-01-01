@@ -1,5 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { BottomDock } from './components/BottomDock';
+import MaterialSourcesPanel from './components/MaterialSourcesPanel';
+import {SmartWearPanel} from './components/SmartWearPanel';
+import { RenderSetupPanel } from './components/RenderSetupPanel';
 import { SplitOverlay } from './components/SplitOverlay';
 import { TopBar } from './components/TopBar';
 import {
@@ -40,6 +43,7 @@ export default function App() {
 
   const [renderMode, setRenderMode] = useState<RenderMode>('raytrace');
   const [splitRatio, setSplitRatio] = useState<number>(0.5);
+  const [materialSessionKey,setMaterialSessionKey]=useState(0);
   const [activeProjectId, setActiveProjectId] = useState<ProjectId>('chronograph');
   const [customProjectName, setCustomProjectName] = useState<string | null>(null);
 
@@ -155,6 +159,7 @@ export default function App() {
     pendingTexUploadRef.current = null;
     const mats = engineRef.current.loadBuiltinProject(id);
     setActiveProjectId(id);
+    setMaterialSessionKey(key=>key+1);
     setCustomProjectName(null);
     setMaterials(mats);
     materialDefaultsRef.current = new Map(mats.map((mat) => [mat.id, { ...mat }]));
@@ -173,6 +178,7 @@ export default function App() {
       if (!isCurrent()) return;
       pendingTexUploadRef.current = null;
       setActiveProjectId('custom');
+      setMaterialSessionKey(key=>key+1);
       setCustomProjectName(file.name);
       setMaterials(mats);
       materialDefaultsRef.current = new Map(mats.map((mat) => [mat.id, { ...mat }]));
@@ -256,6 +262,7 @@ export default function App() {
       emissiveOpacity: defaults.emissiveOpacity ?? 1,
       surfaceOpacity: defaults.surfaceOpacity ?? 1,
       displacementStrength: defaults.displacementStrength ?? 0,
+      displacementMidpoint: defaults.displacementMidpoint ?? .5,
       // Uploaded texture images are user assets, so reset their active slots separately.
       hasCustomAlbedo: current.hasCustomAlbedo,
       hasCustomNormal: current.hasCustomNormal,
@@ -289,8 +296,15 @@ export default function App() {
       hasCustomRoughness: false,
       hasCustomMetalness:false,hasCustomEmissive:false,hasCustomOpacity:false,
       importedEmission:false,emissiveColor:undefined,alphaCutoff:0,surfaceOpacity:1,
-      displacementPreview:undefined,displacementStrength:0,
+      displacementPreview:undefined,displacementStrength:0,displacementMidpoint:.5,sourceName:undefined,
     });
+  };
+
+  const handleApplyCompleteMaterial=async(id:string,set:Parameters<StudioEngine['applyMaterialSet']>[1],merge=false)=>{
+    const engine=engineRef.current;if(!engine)throw Error('Studio unavailable.');
+    const project=engine.getProjectIdentity();
+    await engine.applyMaterialSet(id,set,merge);
+    if(engineRef.current===engine&&engine.getProjectIdentity()===project){setMaterials(engine.getMaterials());showNotice('Applied '+set.name);}
   };
 
   const handleUploadTextureClick = (materialId: string, slot: MaterialMapSlot) => {
@@ -467,9 +481,14 @@ export default function App() {
         onUpdateMaterial={handleUpdateMaterial}
         onResetMaterial={handleResetMaterial}
         onApplyMaterialPreset={handleApplyMaterialPreset}
+        materialSourcePanel={id=><React.Fragment key={materialSessionKey+":"+id}><MaterialSourcesPanel materialId={id} disabled={outputBusy} onApply={set=>handleApplyCompleteMaterial(id,set)}/><SmartWearPanel materialId={id} getSource={()=>{const e=engineRef.current;if(!e)throw Error('Studio unavailable.');return e.getSmartWearSource(id);}} onApply={set=>handleApplyCompleteMaterial(id,set,true)}/></React.Fragment>}
         onUploadTextureClick={handleUploadTextureClick}
         getTexturePreview={(materialId, slot) => engineRef.current?.getMaterialMapPreview(materialId, slot) ?? null}
         settings={settings}
+        renderSetupPanel={<RenderSetupPanel getEngine={()=>engineRef.current} renderSize={renderSize}
+          disabled={outputBusy||contextLost}
+          onLightingApplied={state=>{setLights(state.lights);setSettings(state.settings);setOutputFile(null);}}
+          onRenderApplied={state=>{setLights(state.lights);setSettings(state.settings);setMaterials(state.materials);setFov(state.camera.fov);setRenderMode(state.renderMode);setSplitRatio(state.splitRatio);setTurntable(false);setRenderSize(state.renderSize);setOutputFile(null);}} />}
         onUpdateSettings={handleUpdateSettings}
         renderSize={renderSize} onRenderSize={setRenderSize} outputBusy={outputBusy}
         outputProgress={outputProgress} outputAvailable={Boolean(outputFile)}

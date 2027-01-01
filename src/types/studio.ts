@@ -85,6 +85,8 @@ export interface MaterialSpec {
   alphaCutoff?: number;
   displacementPreview?: string;
   displacementStrength?: number;
+  displacementMidpoint?: number;
+  sourceName?: string;
   displacementTriangles?: number;
 }
 

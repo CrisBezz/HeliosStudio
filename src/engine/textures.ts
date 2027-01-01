@@ -147,6 +147,9 @@ export interface ThreePbrMaps {
   emissiveMap: THREE.DataTexture | null;
 }
 
+export interface LayerPixels {
+  albedo: Uint8Array; normal: Uint8Array; roughMetal: Uint8Array; emissive?: Uint8Array;
+}
 export class PbrTextureManager {
   public readonly albedoArray: THREE.DataArrayTexture;
   public readonly normalArray: THREE.DataArrayTexture;
@@ -594,21 +597,7 @@ export class PbrTextureManager {
     this.invalidateLayer(encodedLayer);
   }
 
-  public writeImageToLayer(
-    encodedLayer: number,
-    slot: TextureSlot,
-    image: CanvasImageSource,
-    flipY = false,
-    uvInfo?: GeometryUVInfo,
-    importAlpha = false,
-  ) {
-    if (this.disposed || !this.customLeases.has(encodedLayer)) throw new Error('Texture layer is no longer reserved.');
-    this.ensureCustomAllocated();
-    if (!this.customAlbedoBytes || !this.customNormalBytes || !this.customRoughMetalBytes) return;
-
-    const slice = encodedLayer - CUSTOM_LAYER_OFFSET;
-    if (slice < 0 || slice >= MAX_CUSTOM_LAYERS) return;
-
+  private prepareMapPixels(slot:TextureSlot,image:CanvasImageSource,flipY:boolean,uvInfo?:GeometryUVInfo){
     const size = slot === 'emissive' ? 512 : CUSTOM_TEX_SIZE;
     const canvas = document.createElement('canvas');
     canvas.width = size;
@@ -632,7 +621,6 @@ export class PbrTextureManager {
     const imgData = ctx.getImageData(0, 0, size, size).data;
     const totalPixels = size * size;
     const sliceBytes = totalPixels * 4;
-    const offset = slice * sliceBytes;
 
     const sliceCopy = new Uint8Array(sliceBytes);
     const origAlpha = new Uint8Array(totalPixels);
@@ -646,6 +634,81 @@ export class PbrTextureManager {
     }
 
     processTextureAtlasEdges(sliceCopy, origAlpha, size, slot === 'normal', uvInfo);
+    return {sliceCopy,origAlpha,imgData,totalPixels,sliceBytes};
+
+  }
+
+  // Immutable copies of the real render maps. Used by Smart Wear and
+  // transactional complete material sets, never by a second renderer.
+  public readLayerPixels(layer:number){
+    const custom=layer>=CUSTOM_LAYER_OFFSET,slice=custom?layer-CUSTOM_LAYER_OFFSET:layer,size=custom?CUSTOM_TEX_SIZE:PBR_TEX_SIZE;
+    if(!Number.isInteger(slice)||slice<0||slice>=(custom?MAX_CUSTOM_LAYERS:PRESET_LAYER_COUNT)||custom&&!this.customLeases.has(layer))throw Error('Material texture layer is no longer available.');
+    const copy=(bytes:Uint8Array|null,dimension:number)=>{if(!bytes)throw Error('Material texture is unavailable.');const n=dimension*dimension*4;return bytes.slice(slice*n,(slice+1)*n);};
+    return {size,albedo:copy(custom?this.customAlbedoBytes:this.albedoBytes,size),normal:copy(custom?this.customNormalBytes:this.normalBytes,size),
+      roughMetal:copy(custom?this.customRoughMetalBytes:this.roughMetalBytes,size),emissive:custom&&this.customEmissiveBytes?copy(this.customEmissiveBytes,512):undefined};
+  }
+
+  public async stageMaterialMaps(files:Partial<Record<TextureSlot,File>>,baseLayer:number,uvInfo:GeometryUVInfo|undefined,isCurrent:()=>boolean):Promise<LayerPixels>{
+    const src=this.readLayerPixels(baseLayer),size=CUSTOM_TEX_SIZE;
+    const up=(input:Uint8Array)=>{if(src.size===size)return input;const out=new Uint8Array(size*size*4);for(let y=0;y<size;y++)for(let x=0;x<size;x++){const at=(Math.floor(y*src.size/size)*src.size+Math.floor(x*src.size/size))*4;out.set(input.subarray(at,at+4),(y*size+x)*4);}return out;};
+    const staged:LayerPixels={albedo:up(src.albedo),normal:up(src.normal),roughMetal:up(src.roughMetal),emissive:src.emissive};
+    const order:TextureSlot[]=['albedo','normal','roughness','metalness','emissive','opacity'];
+    for(const slot of order){
+      const file=files[slot];if(!file)continue;
+      if(!isCurrent())throw new DOMException('Material set cancelled.','AbortError');
+      if(file.size>16*1024*1024)throw Error('Texture image exceeds 16 MiB.');
+      const url=URL.createObjectURL(file);
+      try{
+        const img=await new Promise<HTMLImageElement>((resolve,reject)=>{const image=new Image();image.onload=()=>resolve(image);image.onerror=()=>reject(Error('Unable to decode '+file.name));image.src=url;});
+        if(!isCurrent())throw new DOMException('Material set cancelled.','AbortError');
+        if(img.naturalWidth>4096||img.naturalHeight>4096)throw Error('Texture input is limited to 4096 × 4096 pixels.');
+        const {sliceCopy,imgData,totalPixels}=this.prepareMapPixels(slot,img,false,uvInfo);
+        if(slot==='albedo'){for(let i=0;i<totalPixels;i++)sliceCopy[i*4+3]=staged.albedo[i*4+3];staged.albedo=sliceCopy;}
+        else if(slot==='normal')staged.normal=sliceCopy;
+        else if(slot==='emissive')staged.emissive=sliceCopy;
+        else if(slot==='opacity'){for(let i=0;i<totalPixels;i++)staged.albedo[i*4+3]=imgData[i*4+1];}
+        else copyPackedScalarChannel(staged.roughMetal,0,sliceCopy,0,totalPixels,slot==='roughness'?1:2);
+      }finally{URL.revokeObjectURL(url);}
+    }
+    if(!isCurrent())throw new DOMException('Material set cancelled.','AbortError');
+    return staged;
+  }
+
+  // Preallocate any required array before geometry is committed. The actual
+  // pixel copy is then synchronous and writes to a single reserved slot.
+  public prepareLayerCommit(layer:number,staged:LayerPixels){
+    if(this.disposed||!this.customLeases.has(layer))throw Error('Texture layer reservation expired.');
+    const n=CUSTOM_TEX_SIZE*CUSTOM_TEX_SIZE*4;
+    if([staged.albedo,staged.normal,staged.roughMetal].some(x=>x.length!==n)||staged.emissive&&staged.emissive.length!==512*512*4)throw Error('Invalid staged texture set.');
+    this.ensureCustomAllocated();if(staged.emissive)this.ensureCustomEmissiveAllocated();
+  }
+  public commitLayerPixels(layer:number,staged:LayerPixels,isAtlas:boolean){
+    this.prepareLayerCommit(layer,staged);
+    const slice=layer-CUSTOM_LAYER_OFFSET,n=CUSTOM_TEX_SIZE*CUSTOM_TEX_SIZE*4,offset=slice*n;
+    this.customAlbedoBytes!.set(staged.albedo,offset);this.customNormalBytes!.set(staged.normal,offset);this.customRoughMetalBytes!.set(staged.roughMetal,offset);
+    if(this.customEmissiveBytes){const e=slice*512*512*4;if(staged.emissive)this.customEmissiveBytes.set(staged.emissive,e);else this.customEmissiveBytes.fill(0,e,e+512*512*4);this.customEmissiveArray.addLayerUpdate(slice);this.customEmissiveArray.needsUpdate=true;}
+    this.customIsAtlas[slice]=isAtlas;
+    for(const tex of [this.customAlbedoArray,this.customNormalArray,this.customRoughMetalArray]){tex.addLayerUpdate(slice);tex.needsUpdate=true;}
+    this.invalidateLayer(layer);
+  }
+
+  public writeImageToLayer(
+    encodedLayer: number,
+    slot: TextureSlot,
+    image: CanvasImageSource,
+    flipY = false,
+    uvInfo?: GeometryUVInfo,
+    importAlpha = false,
+  ) {
+    if (this.disposed || !this.customLeases.has(encodedLayer)) throw new Error('Texture layer is no longer reserved.');
+    this.ensureCustomAllocated();
+    if (!this.customAlbedoBytes || !this.customNormalBytes || !this.customRoughMetalBytes) return;
+
+    const slice = encodedLayer - CUSTOM_LAYER_OFFSET;
+    if (slice < 0 || slice >= MAX_CUSTOM_LAYERS) return;
+
+    const {sliceCopy,origAlpha,imgData,totalPixels,sliceBytes}=this.prepareMapPixels(slot,image,flipY,uvInfo);
+    const offset=slice*sliceBytes;
 
     if (uvInfo) this.customIsAtlas[slice] = uvInfo.isAtlas;
     if (slot === 'emissive') {

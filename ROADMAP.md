@@ -1,3 +1,6 @@
+## 1 January 2027 — 0.1.8 material workflow
+Material sources (Poly Haven full material, ten offline-computed procedural patterns, MM3 texture-set review, MM4 Smart Wear), portable baked-material ZIP and portable render/lighting setups delivered. Preserve atomic whole-material transactions, eight-layer capacity, bounded renderer map dimensions and strict UV/bake guards. Full render setups require matching model/maps, with portable material ZIPs for reload, not embedded geometry. Future changes based on actual iPad and artist workflow feedback.
+
 ## 1 January 2027 — 0.1.7 current priority
 Standalone seven-channel PBR, imported metalness/opacity/emission and true bounded Height delivered; landscape compact dock, factor controls alongside map cards, actual sized PNG output. H1/H2 and accepted presets preserved. Verify with real artist projects and user iPad. Portable scene/lighting setup and optional multi-map material library remain future candidates; standalone is distinct from BoxLab, and Height is intentionally a separate render-session PNG, not standard GLB geometry. No unbounded displacement or new rendering kernel.
 

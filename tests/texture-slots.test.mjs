@@ -153,3 +153,39 @@ test('Height decode cancelled by Restore cannot publish a late source or geometr
   await assert.rejects(upload,{name:'AbortError'});assert.equal(e.height.fields.size,0);assert.equal(mesh.geometry,original);assert.equal(e.heightRequests.size,0);
  }finally{manager.dispose();original.dispose();}
 });
+
+test('complete material set stages all bytes without touching an occupied slot, and reuses any of the eight layers',async()=>{
+ const m=new PbrTextureManager(1),layers=Array.from({length:8},()=>m.allocateCustomLayer());const id=layers[0],oldURL=globalThis.URL,oldImage=globalThis.Image,images=[];
+ globalThis.URL={createObjectURL(){return 'blob:set';},revokeObjectURL(){}};
+ globalThis.Image=class{constructor(){images.push(this);}set src(value){}};
+ const fill=(v)=>{pixelBytes.fill(v);for(let i=3;i<pixelBytes.length;i+=4)pixelBytes[i]=255;};
+ try{
+  m.customAlbedoBytes[0]=79;m.customRoughMetalBytes[1]=99;
+  const failed=m.stageMaterialMaps({albedo:{name:'color.png'},roughness:{name:'bad.png'}},0,undefined,()=>true);
+  fill(30);images[0].onload();await new Promise(r=>setImmediate(r));images[1].onerror();await assert.rejects(failed,/decode/);
+  assert.equal(m.customAlbedoBytes[0],79);assert.equal(m.customRoughMetalBytes[1],99);assert.equal(m.customLeases.size,8);
+  const ready=m.stageMaterialMaps({albedo:{name:'color.png'},roughness:{name:'rough.png'},metalness:{name:'metal.png'},opacity:{name:'alpha.png'}},0,undefined,()=>true);
+  fill(32);images[2].onload();await new Promise(r=>setImmediate(r));fill(180);images[3].onload();await new Promise(r=>setImmediate(r));fill(70);images[4].onload();await new Promise(r=>setImmediate(r));fill(100);images[5].onload();
+  const staged=await ready;assert.equal(m.customAlbedoBytes[0],79);m.prepareLayerCommit(id,staged);m.commitLayerPixels(id,staged,false);
+  assert.deepEqual([...m.customAlbedoBytes.slice(0,4)],[32,32,32,100]);assert.equal(m.customRoughMetalBytes[1],180);assert.equal(m.customRoughMetalBytes[2],70);assert.equal(m.customLeases.size,8);
+  assert.equal(m.customAlbedoBytes[4*1024*1024],255);
+  // Selected-map merge uses the original source slot, keeping alpha/packed siblings.
+  const merge=m.stageMaterialMaps({albedo:{name:'wear.png'}},id,undefined,()=>true);fill(55);images[6].onload();const merged=await merge;m.commitLayerPixels(id,merged,false);
+  assert.deepEqual([...m.customAlbedoBytes.slice(0,4)],[55,55,55,100]);assert.equal(m.customRoughMetalBytes[1],180);assert.equal(m.customRoughMetalBytes[2],70);
+ }finally{pixelBytes.fill(255);globalThis.URL=oldURL;globalThis.Image=oldImage;m.dispose();}
+});
+
+test('complete material set refuses height over budget before publishing maps or flags',async()=>{
+ const manager=new PbrTextureManager(1),e=engine(manager),layer=manager.allocateCustomLayer(),dense=new THREE.PlaneGeometry(1,1,200,200),mesh=new THREE.Mesh(dense),root=new THREE.Group();root.add(mesh);mesh.userData.materialId='a';
+ const original={...e.materials[0],sourceName:'Original',hasCustomAlbedo:true,uvScale:1};e.materials=[original];
+ Object.assign(e,{currentProject:{group:root,meshMap:new Map([['a',[mesh]]]),materials:e.materials},projectRoot:root,height:new HeightSession(),heightRequests:new Map(),batchRequests:new Map()});
+ e.materialLayerMap.set('a',layer);manager.customAlbedoBytes[0]=93;
+ manager.stageMaterialMaps=async()=>({...manager.readLayerPixels(0),albedo:new Uint8Array(4*1024*1024).fill(20),normal:new Uint8Array(4*1024*1024).fill(255),roughMetal:new Uint8Array(4*1024*1024).fill(255)});
+ // Real uint16 decoder, direct source bound; preview canvas is minimal in test.
+ const oldDoc=document;globalThis.document={createElement(){return {width:0,height:0,getContext(){return {createImageData(w,h){return {data:new Uint8ClampedArray(w*h*4)}},putImageData(){}}},toDataURL(){return 'preview'}}}};
+ try{
+ const file={name:'height.png',size:100,arrayBuffer:async()=>grayscale16().buffer};
+ await assert.rejects(e.applyMaterialSet('a',{name:'Too dense',maps:{albedo:{size:100},displacement:file},factors:{displacement:.4}}),/65,536/);
+ assert.equal(manager.customAlbedoBytes[0],93);assert.equal(e.materials[0],original);assert.equal(mesh.geometry,dense);assert.equal(manager.customLeases.size,1);
+ }finally{globalThis.document=oldDoc;manager.dispose();dense.dispose();}
+});

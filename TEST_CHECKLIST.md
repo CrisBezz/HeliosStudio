@@ -1,3 +1,10 @@
+## .0.1.8 — material sources and portable setups
+- [ ] Materials → Poly Haven, search/select and preview a material; 1K/2K full download populates every compatible map; Height optional; confirm private review and complete Apply. Cancel or invalid map retains previous scene. AO omitted.
+- [ ] Create material: choose one of ten local presets, tune pattern/color/roughness/metalness, 256 preview, 1K/2K Bake, Apply. Save reusable material ZIP from private review and reimport via MM3; exact baked maps/factors retained.
+- [ ] Import texture set: multi-select PNG/JPEG or ZIP, role review, DirectX conversion and packed ORM; optional 16-bit grayscale Height. Bad image/duplicate/unknown role refuses without losing original. Arbitrary .ptex unsupported.
+- [ ] Smart Wear on a uniquely UV-unwrapped model at neutral placement/zero Height: edge, cavity, self-shadow or dust preview, apply one 1K set; original normal, emissive, opacity and Height stay intact; overlap or unsafe geometry refuses.
+- [ ] Ray Tracer > Portable setups: Save render setup and Download; change exposure/camera/material strength/PNG size, reopen original matching scene/maps, verify restoration. Replace map or open other scene, setup refuses before edits. Save lighting only and exchange .boxlab-lighting with BoxLab. PNG and previous controls still work.
+
 ## 1 January 2027 — 0.1.7 iPad acceptance
 - [ ] Import a compatible BoxLab GLB with color, normal, packed rough/metal, emissive and alpha; Materials shows seven cards and source factors. Replace a map (1K/2K), adjust its slider, compare Live PBR and Ray Trace. Independent scalar channels remain intact. Eight textured slots limit stays explicit.
 - [ ] Upload an 8/16-bit grayscale Height PNG, Apply height at 0%, then 60%; visible shape changes with actual private triangles and original source restores exactly at zero. Restore preset maps / project switch clears height. Unsupported size and dense mesh refuse.

@@ -42,7 +42,7 @@ export class HeightSession {
         const groups=new Map<string,number[]>();
         mats.forEach((m,i)=>{m.updateWorldMatrix(true,false);const key=m.matrixWorld.elements.join(',');const g=groups.get(key)??[];g.push(i);groups.set(key,g);});
         for(const ids of groups.values()){
-          const out=tessellateHeightMeshes(ids.map(i=>list[i]),field,spec.displacementStrength??0,.5,segments,sample);
+          const out=tessellateHeightMeshes(ids.map(i=>list[i]),field,spec.displacementStrength??0,spec.displacementMidpoint??.5,segments,sample);
           ids.forEach((idx,j)=>candidate.set(mats[idx],out[j]));
         }
       }

@@ -67,11 +67,13 @@ interface BottomDockProps {
   onUpdateMaterial: (id: string, patch: Partial<MaterialSpec>) => void;
   onResetMaterial: (id: string) => void;
   onApplyMaterialPreset: (id: string, preset: MaterialPreset) => void;
+  materialSourcePanel?: (id:string)=>React.ReactNode;
   onUploadTextureClick: (materialId: string, slot: MaterialMapSlot) => void;
   getTexturePreview: (materialId: string, slot: MaterialMapSlot) => string | null;
 
   // Ray Tracer Settings
   settings: RayTracerSettings;
+  renderSetupPanel?: React.ReactNode;
   onUpdateSettings: (patch: Partial<RayTracerSettings>) => void;
   onRestartTrace: () => void;
   renderSize:string; onRenderSize:(size:string)=>void;
@@ -126,11 +128,13 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onUpdateMaterial,
   onResetMaterial,
   onApplyMaterialPreset,
+  materialSourcePanel,
   onUploadTextureClick,
   getTexturePreview,
   settings,
   onUpdateSettings,
   onRestartTrace,
+  renderSetupPanel,
   renderSize,onRenderSize,outputBusy,outputProgress,outputAvailable,onSizedRender,onCancelOutput,onSaveOutput,
   stats,
   fov,
@@ -501,6 +505,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   </div>
                 </div>
 
+                {materialSourcePanel?.(activeMaterial.id)}
+
                 {materialPresetsOpen && (
                   <div className="space-y-2 rounded-xl border border-white/[0.08] bg-[#101216] p-2.5">
                     <div className="flex items-center justify-between gap-2">
@@ -573,7 +579,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                     <div>
                       <span className="block text-[11px] font-medium text-[#C4C9D0]">Texture maps</span>
                       <span className="text-[10px] text-[#858B94]">
-                        {PBR_TEXTURE_PRESETS.find((tex) => tex.id === activeMaterial.texturePreset)?.label ?? 'Custom'}
+                        {activeMaterial.sourceName || PBR_TEXTURE_PRESETS.find((tex) => tex.id === activeMaterial.texturePreset)?.label || 'Custom'}
                         {activeMaterial.hasCustomAlbedo || activeMaterial.hasCustomNormal || activeMaterial.hasCustomRoughness || activeMaterial.hasCustomMetalness || activeMaterial.hasCustomEmissive || activeMaterial.hasCustomOpacity || activeMaterial.displacementPreview
                           ? ' + uploaded maps'
                           : ' · UV mapped'}
@@ -589,7 +595,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                             hasCustomRoughness: false,
                             hasCustomMetalness:false,hasCustomEmissive:false,hasCustomOpacity:false,
                             importedEmission:false,emissiveColor:undefined,alphaCutoff:0,
-                            displacementPreview:undefined,displacementStrength:0,
+                            displacementPreview:undefined,displacementStrength:0,displacementMidpoint:.5,sourceName:undefined,
                           })}
                           className="min-h-9 px-2.5 rounded-lg border border-white/[0.08] bg-[#181B20] text-[10px] text-[#C4C9D0] hover:text-white"
                         >
@@ -642,7 +648,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                               Change
                             </button>
                             {value!==null&&<label className="flex items-center gap-1 text-[10px]"> <input type="range" aria-label={item.label+' strength'} className="studio-slider min-w-0" min={item.slot==='roughness'?.02:0} max={item.slot==='emissive'?6:item.slot==='normal'?4:1} step={.01} value={value} onChange={e=>onUpdateMaterial(activeMaterial.id,{[key]:Number(e.target.value)})}/><output>{value.toFixed(2)}</output></label>}
-                            {item.slot==='displacement'&&item.custom&&<HeightStrength key={activeMaterial.id+'-'+activeMaterial.displacementPreview} value={activeMaterial.displacementStrength??0} onApply={v=>onUpdateMaterial(activeMaterial.id,{displacementStrength:v})}/>}
+                            {item.slot==='displacement'&&item.custom&&<HeightStrength key={activeMaterial.id+'-'+activeMaterial.displacementPreview} value={activeMaterial.displacementStrength??0} midpoint={activeMaterial.displacementMidpoint??.5} onApply={(v,m)=>onUpdateMaterial(activeMaterial.id,{displacementStrength:v,displacementMidpoint:m})}/>}
                           </div>
                         </div>
                       );
@@ -665,6 +671,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
 
             {activeTab === 'raytracer' && (
               <div className="space-y-3">
+                {renderSetupPanel}
                 <section className="rounded-xl border border-white/10 p-2 space-y-2" aria-label="Sized render output">
                   <label className="text-xs flex items-center justify-between gap-2">PNG resolution<select aria-label="PNG resolution" disabled={outputBusy} className="bg-[#181B20] rounded-lg min-h-10 p-2" value={renderSize} onChange={e=>onRenderSize(e.target.value)}>
                     {['256x256','384x256','512x512','1024x1024','1280x720','720x1280','1920x1080','1080x1920'].map(s=><option key={s} value={s}>{s.replace('x',' × ')}</option>)}
@@ -853,8 +860,8 @@ const SliderControl: React.FC<SliderControlProps> = ({
   </label>
 );
 
-function HeightStrength({value,onApply}:{value:number,onApply:(value:number)=>void}){
- const [draft,setDraft]=React.useState(value);
- React.useEffect(()=>setDraft(value),[value]);
- return <div className="mt-1 text-[10px]"><label>Height strength <output>{Math.round(draft*100)}%</output><input className="studio-slider" aria-label="Height strength" type="range" min={0} max={1} step={.01} value={draft} onChange={e=>setDraft(Number(e.target.value))}/></label><button type="button" className="min-h-9 px-2 rounded-md border border-white/10 text-xs" onClick={()=>onApply(draft)}>Apply height</button></div>;
+function HeightStrength({value,midpoint,onApply}:{value:number,midpoint:number,onApply:(value:number,midpoint:number)=>void}){
+ const [draft,setDraft]=React.useState(value),[mid,setMid]=React.useState(midpoint);
+ React.useEffect(()=>{setDraft(value);setMid(midpoint);},[value,midpoint]);
+ return <div className="mt-1 text-[10px]"><label>Height strength <output>{Math.round(draft*100)}%</output><input className="studio-slider" aria-label="Height strength" type="range" min={0} max={1} step={.01} value={draft} onChange={e=>setDraft(Number(e.target.value))}/></label><label>Height midpoint <output>{mid.toFixed(2)}</output><input className="studio-slider" aria-label="Height midpoint" type="range" min={0} max={1} step={.01} value={mid} onChange={e=>setMid(Number(e.target.value))}/></label><button type="button" className="min-h-9 px-2 rounded-md border border-white/10 text-xs" onClick={()=>onApply(draft,mid)}>Apply height</button></div>;
 }
