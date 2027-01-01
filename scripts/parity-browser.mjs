@@ -1,0 +1,52 @@
+// Actual built application smoke. Use HELIOS_PLAYWRIGHT_MODULE for an existing
+// Playwright installation; built-in browser tests do not add runtime dependency.
+import fs from 'node:fs/promises';import http from 'node:http';import path from 'node:path';import assert from 'node:assert/strict';import {deflateSync} from 'node:zlib';import * as THREE from 'three';
+const {chromium}=await import(process.env.HELIOS_PLAYWRIGHT_MODULE||'playwright');
+const root=path.resolve(new URL('../dist',import.meta.url).pathname),mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png':'image/png','.ico':'image/x-icon'};
+const server=http.createServer(async(req,res)=>{try{let file=path.resolve(root,'.'+decodeURIComponent(new URL(req.url,'http://x').pathname.replace(/^\/HeliosStudio\/?/,'/')));if(file!==root&&!file.startsWith(root+path.sep))throw Error();if((await fs.stat(file)).isDirectory())file=path.join(file,'index.html');res.writeHead(200,{'Content-Type':mime[path.extname(file)]||'application/octet-stream'});res.end(await fs.readFile(file));}catch{res.writeHead(404);res.end();}});await new Promise(r=>server.listen(0,'127.0.0.1',r));
+const crc=b=>{let x=0xffffffff;for(const n of b){x^=n;for(let k=0;k<8;k++)x=(x>>>1)^((x&1)?0xedb88320:0);}return(x^0xffffffff)>>>0;};
+function png(w,h,fn,depth=8,channels=4){const bytes=depth/8*channels,raw=Buffer.alloc(h*(w*bytes+1));for(let y=0;y<h;y++)for(let x=0;x<w;x++){const values=fn(x,y);for(let c=0;c<channels;c++){const at=y*(w*bytes+1)+1+x*bytes+c*depth/8;if(depth===16)raw.writeUInt16BE(values[c],at);else raw[at]=values[c];}}const chunk=(type,b)=>{const o=Buffer.alloc(12+b.length);o.writeUInt32BE(b.length);o.write(type,4);b.copy(o,8);o.writeUInt32BE(crc(o.subarray(4,8+b.length)),8+b.length);return o;};const hbuf=Buffer.alloc(13);hbuf.writeUInt32BE(w);hbuf.writeUInt32BE(h,4);hbuf[8]=depth;hbuf[9]=channels===1?0:6;return Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',hbuf),chunk('IDAT',deflateSync(raw)),chunk('IEND',Buffer.alloc(0))]);}
+const solid=(r,g,b,a=255,n=16)=>png(n,n,()=>[r,g,b,a]);const height=png(32,32,(x,y)=>[x<16?5000:60000],16,1);
+function glb(){const g=new THREE.BoxGeometry(1,1,1),buffers=[],views=[],accessors=[],images=[];let size=0;
+ const add=b=>{const byteOffset=size,byteLength=b.length;buffers.push(b);size+=b.length;const pad=(4-size%4)%4;if(pad){buffers.push(Buffer.alloc(pad));size+=pad;}views.push({buffer:0,byteOffset,byteLength});return views.length-1;};
+ const attr=(name,type)=>{const a=g.attributes[name],view=add(Buffer.from(a.array.buffer,a.array.byteOffset,a.array.byteLength)),access={bufferView:view,componentType:5126,count:a.count,type};if(name==='position'){access.min=[-.5,-.5,-.5];access.max=[.5,.5,.5];}accessors.push(access);return accessors.length-1;};
+ const pos=attr('position','VEC3'),norm=attr('normal','VEC3'),uv=attr('uv','VEC2'),idx=add(Buffer.from(g.index.array.buffer));accessors.push({bufferView:idx,componentType:5123,count:g.index.count,type:'SCALAR'});
+ for(const bytes of [solid(12,12,12),solid(255,180,40),solid(128,128,255),solid(255,0,0)])images.push({bufferView:add(bytes),mimeType:'image/png'});
+ const json={asset:{version:'2.0'},scene:0,scenes:[{nodes:[0]}],nodes:[{mesh:0}],meshes:[{primitives:[{attributes:{POSITION:pos,NORMAL:norm,TEXCOORD_0:uv},indices:3,material:0}]}],materials:[{name:'Seven-map panel',pbrMetallicRoughness:{baseColorTexture:{index:0},metallicRoughnessTexture:{index:1},metallicFactor:.65,roughnessFactor:.8},normalTexture:{index:2},emissiveTexture:{index:3},emissiveFactor:[.65,.65,.65],alphaMode:'BLEND'}],textures:images.map((_,source)=>({source})),images,bufferViews:views,accessors,buffers:[{byteLength:size}]};
+ let j=Buffer.from(JSON.stringify(json));j=Buffer.concat([j,Buffer.alloc((4-j.length%4)%4,32)]);const bin=Buffer.concat(buffers),h=Buffer.alloc(12),jh=Buffer.alloc(8),bh=Buffer.alloc(8);h.write('glTF');h.writeUInt32LE(2,4);h.writeUInt32LE(12+8+j.length+8+bin.length,8);jh.writeUInt32LE(j.length);jh.write('JSON',4);bh.writeUInt32LE(bin.length);bh.writeUInt32LE(0x004e4942,4);g.dispose();return Buffer.concat([h,jh,j,bh,bin]);}
+let browser;
+try{
+ browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH}:{}),args:['--no-sandbox','--enable-unsafe-swiftshader','--use-angle=swiftshader']});
+ const page=await browser.newPage({viewport:{width:1024,height:768},hasTouch:true,isMobile:true,acceptDownloads:true});page.setDefaultTimeout(90000);const errors=[],shader=[];page.on('pageerror',e=>errors.push(e.message));page.on('console',m=>{if(m.type()==='error'&&/shader|VALIDATE_STATUS|WebGLProgram/i.test(m.text()))shader.push(m.text());});
+ await page.goto('http://127.0.0.1:'+server.address().port+'/HeliosStudio/',{waitUntil:'domcontentloaded'});await page.locator('.studio-canvas-host canvas').waitFor();console.log('Studio loaded');
+ await page.locator('input[accept^=".glb"]').setInputFiles({name:'panel.glb',mimeType:'model/gltf-binary',buffer:glb()});await page.getByText('Loaded panel.glb',{exact:true}).waitFor();console.log('Actual GLB imported');
+ const tab=label=>page.getByRole('button',{name:label,exact:true}).first();
+ await tab('Materials').tap();
+ const cards=page.locator('[data-map-slot]');assert.equal(await cards.count(),7);
+ for(const slot of ['albedo','normal','roughness','metalness','emissive','opacity'])assert.match(await page.locator(`[data-map-slot="${slot}"]`).textContent(),/Uploaded \/ imported map/);
+ assert.equal(await page.getByRole('slider',{name:'Emissive strength'}).inputValue(),'0.65');console.log('Six imported PBR channels and exact emission factor visible');
+ const upload=async(slot,name,bytes)=>{const c=page.locator(`[data-map-slot="${slot}"]`);await c.locator('button').first().tap();await page.locator('input[accept="image/*"]').setInputFiles({name,mimeType:'image/png',buffer:bytes});await page.getByText(new RegExp('Loaded .* map \\('+name.replace('.','\\.')+'\\)')).waitFor();};
+ await upload('metalness','metal.png',solid(100,100,100,255,2048));await upload('opacity','opacity.png',solid(255,255,255));await upload('displacement','height.png',height);
+ const hc=page.locator('[data-map-slot="displacement"]');assert.match(await hc.textContent(),/render triangles/);console.log('2K metalness, opacity and lossless 16-bit height imported',await hc.textContent());
+ await hc.getByRole('slider',{name:'Height strength'}).fill('0');await hc.getByRole('button',{name:'Apply height'}).tap();await page.waitForFunction(()=>document.querySelector('[data-map-slot="displacement"]').textContent.includes('12 render triangles'));
+ await hc.getByRole('slider',{name:'Height strength'}).fill('0.6');await hc.getByRole('button',{name:'Apply height'}).tap();await page.waitForFunction(()=>document.querySelector('[data-map-slot="displacement"]').textContent.includes('12,288 render triangles'));
+ const dockBounds=await page.locator('.studio-control-dock').boundingBox();assert(dockBounds.x>640&&dockBounds.x+dockBounds.width<=1024&&dockBounds.width<=360,JSON.stringify(dockBounds));
+ if(process.env.HELIOS_SCREENSHOT)await page.screenshot({path:process.env.HELIOS_SCREENSHOT});
+ console.log('Height regenerated from original with zero restoring 12 source triangles');
+ await tab('Ray Tracer').tap();await page.getByLabel('Sample target').selectOption('32');await page.getByLabel('PNG resolution').selectOption('512x512');
+ await tab('Render PNG').tap();await tab('Cancel render').tap();await page.getByText('Render cancelled.',{exact:true}).waitFor();
+ await page.getByLabel('PNG resolution').selectOption('384x256');await tab('Render PNG').tap();await page.getByText('Render ready. Tap Save PNG.',{exact:true}).waitFor({timeout:180000});
+ const download=page.waitForEvent('download');await tab('Save PNG').tap();const file=await download,bytes=await fs.readFile(await file.path());assert.equal(bytes.readUInt32BE(16),384);assert.equal(bytes.readUInt32BE(20),256);
+ const measure=async bytes=>page.evaluate(async raw=>{const image=await createImageBitmap(new Blob([new Uint8Array(raw)],{type:'image/png'}));const c=document.createElement('canvas');c.width=image.width;c.height=image.height;const ctx=c.getContext('2d');ctx.drawImage(image,0,0);const d=ctx.getImageData(0,0,c.width,c.height).data;let min=255,max=0,opaque=0,r=0,g=0,n=0;for(let i=0;i<d.length;i+=4){min=Math.min(min,d[i]);max=Math.max(max,d[i]);opaque+=d[i+3]===255;const px=(i/4)%c.width,py=Math.floor(i/4/c.width);if(px>=c.width*.4&&px<c.width*.6&&py>=c.height*.4&&py<c.height*.6){r+=d[i];g+=d[i+1];n++;}}return {min,max,opaque,red:r/n,green:g/n};},Array.from(bytes));
+ const pixels=await measure(bytes);assert(pixels.max-pixels.min>20);assert.equal(pixels.opaque,384*256);console.log('Actual sized PNG, 512 cancel and 384×256 success',pixels);
+ const render=async()=>{await tab('Ray Tracer').tap();await page.getByLabel('PNG resolution').selectOption('256x256');await tab('Render PNG').tap();await page.getByText('Render ready. Tap Save PNG.',{exact:true}).waitFor({timeout:180000});const download=page.waitForEvent('download');await tab('Save PNG').tap();const file=await download;return measure(await fs.readFile(await file.path()));};
+ const on=await render();
+ await tab('Materials').tap();await page.getByRole('slider',{name:'Emissive strength'}).fill('0');const off=await render();
+ await tab('Materials').tap();await page.getByRole('slider',{name:'Emissive strength'}).fill('0.65');await upload('opacity','black.png',solid(0,0,0));const cutout=await render();
+ assert(on.red-on.green>30,JSON.stringify(on));assert(on.red-off.red>20,JSON.stringify({on,off}));assert(on.red-on.green>cutout.red-cutout.green+20,JSON.stringify({on,cutout}));
+ console.log('GPU emission/opacity pixel comparison',{on,off,cutout});
+ await page.setViewportSize({width:768,height:1024});await tab('Materials').tap();await page.locator('[data-map-slot="displacement"]').scrollIntoViewIfNeeded();const portrait=await page.locator('.studio-control-dock').boundingBox();assert(portrait.x>=0&&portrait.x+portrait.width<=768&&portrait.y>200,JSON.stringify(portrait));
+ console.log('Portrait bottom dock reachable');
+ assert.deepEqual(errors,[]);assert.deepEqual(shader,[]);
+ console.log('PASS standalone GLB, seven map UI, actual Height and sized GPU PNG');
+}finally{await browser?.close();await new Promise(r=>server.close(r));}

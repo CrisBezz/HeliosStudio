@@ -1,3 +1,10 @@
+## 1 January 2027 — 0.1.7 iPad acceptance
+- [ ] Import a compatible BoxLab GLB with color, normal, packed rough/metal, emissive and alpha; Materials shows seven cards and source factors. Replace a map (1K/2K), adjust its slider, compare Live PBR and Ray Trace. Independent scalar channels remain intact. Eight textured slots limit stays explicit.
+- [ ] Upload an 8/16-bit grayscale Height PNG, Apply height at 0%, then 60%; visible shape changes with actual private triangles and original source restores exactly at zero. Restore preset maps / project switch clears height. Unsupported size and dense mesh refuse.
+- [ ] Landscape dock is compact at right, portrait remains bottom; scroll all maps, choose presets, switch tabs, collapse and orbit/pinch without obscuring the entire model.
+- [ ] Ray Tracer → PNG resolution: start 512 and Cancel; then choose 384×256/HD, render at chosen sample count and Save PNG. No UI in the exact-sized PNG; model/camera unaffected, preview restarts. Capture button still works.
+- [ ] Existing .0.1.6 H1/H2 async/rollback and .0.1.3 gallery/scroll gates remain protected.
+
 ## 18 November 2026 — Helios Studio 0.1.6 user PASS
 
 Cris confirms PASS. Protect H2 latest-project import ownership, failed import isolation, and stale map decode cancellation during Restore or project replacement. Pages run 44274786054 succeeded and the live 0.1.6 marker was verified. BoxLab UV3 is next.

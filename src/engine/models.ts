@@ -21,12 +21,15 @@ export interface BuiltProject {
 }
 
 function createMaterialFromSpec(spec: MaterialSpec, isSoftwareGl: boolean): THREE.MeshPhysicalMaterial {
-  const emitterOpacity = spec.emissiveIntensity > 0.01 ? (spec.emissiveOpacity ?? 1) : 1;
+  const isEmissive = spec.emissiveIntensity > 0.01;
+  const emitterOpacity = isEmissive ? (spec.emissiveOpacity ?? 1) : 1;
+  const surfaceOpacity = spec.surfaceOpacity ?? 1;
+  const materialOpacity = emitterOpacity * surfaceOpacity;
   const mat = new THREE.MeshPhysicalMaterial({
     color: new THREE.Color(spec.color),
-    opacity: emitterOpacity,
-    transparent: emitterOpacity < 0.999,
-    depthWrite: emitterOpacity >= 0.999,
+    opacity: materialOpacity,
+    transparent: materialOpacity < 0.999,
+    depthWrite: materialOpacity >= 0.999,
     roughness: spec.roughness,
     metalness: spec.metalness,
     ior: spec.ior,
@@ -38,13 +41,13 @@ function createMaterialFromSpec(spec: MaterialSpec, isSoftwareGl: boolean): THRE
   if (spec.transmission > 0.05) {
     if (isSoftwareGl) {
       mat.transparent = true;
-      mat.opacity = Math.max(0.28, 1 - spec.transmission * 0.65) * emitterOpacity;
+      mat.opacity = Math.max(0.28, 1 - spec.transmission * 0.65) * materialOpacity;
       mat.depthWrite = false;
     } else {
       mat.transmission = spec.transmission;
-      mat.opacity = emitterOpacity;
-      mat.transparent = emitterOpacity < 0.999;
-      mat.depthWrite = emitterOpacity >= 0.999;
+      mat.opacity = materialOpacity;
+      mat.transparent = materialOpacity < 0.999;
+      mat.depthWrite = materialOpacity >= 0.999;
       mat.thickness = 0.65;
       mat.attenuationColor = new THREE.Color(spec.color);
       mat.attenuationDistance = 1.6;
@@ -52,7 +55,7 @@ function createMaterialFromSpec(spec: MaterialSpec, isSoftwareGl: boolean): THRE
   }
 
   if (spec.emissiveIntensity > 0.01) {
-    mat.emissive = new THREE.Color(spec.color);
+    mat.emissive = new THREE.Color(spec.importedEmission || spec.hasCustomEmissive ? spec.emissiveColor || '#ffffff' : spec.color);
     mat.emissiveIntensity = spec.emissiveIntensity;
   }
 
@@ -81,7 +84,7 @@ export function syncThreeMaterials(
             spec.uvOffsetY ?? 0,
             spec.uvRotation ?? 0,
           )
-        : { map: null, normalMap: null, roughnessMap: null };
+        : { map: null, normalMap: null, roughnessMap: null, metalnessMap: null, emissiveMap: null };
 
     for (const mesh of meshes) {
       const mat = mesh.material as THREE.MeshPhysicalMaterial;
@@ -101,6 +104,9 @@ export function syncThreeMaterials(
         mat.map = null;
         mat.normalMap = null;
         mat.roughnessMap = null;
+        mat.metalnessMap = null;
+        mat.emissiveMap = null;
+        mat.alphaTest = 0;
       } else {
         mat.color.set(spec.color);
         mat.roughness = spec.roughness;
@@ -112,31 +118,38 @@ export function syncThreeMaterials(
         mat.normalMap = maps.normalMap;
         mat.normalScale.set(spec.normalStrength, spec.normalStrength);
         mat.roughnessMap = maps.roughnessMap;
+        mat.metalnessMap = spec.hasCustomMetalness ? maps.metalnessMap : null;
+        mat.emissiveMap = spec.hasCustomEmissive ? maps.emissiveMap : null;
+        mat.alphaTest = spec.hasCustomOpacity ? spec.alphaCutoff ?? 0 : 0;
 
-        const emitterOpacity = spec.emissiveIntensity > 0.01 ? (spec.emissiveOpacity ?? 1) : 1;
+        const isEmissive = spec.emissiveIntensity > 0.01;
+        const emitterOpacity = isEmissive ? (spec.emissiveOpacity ?? 1) : 1;
+        const surfaceOpacity = spec.surfaceOpacity ?? 1;
+        const materialOpacity = emitterOpacity * surfaceOpacity;
         if (spec.transmission > 0.05) {
           if (isSoftwareGl) {
             mat.transmission = 0;
             mat.transparent = true;
-            mat.opacity = Math.max(0.28, 1 - spec.transmission * 0.65) * emitterOpacity;
+            mat.opacity = Math.max(0.28, 1 - spec.transmission * 0.65) * materialOpacity;
             mat.depthWrite = false;
           } else {
-            mat.transparent = emitterOpacity < 0.999;
-            mat.opacity = emitterOpacity;
-            mat.depthWrite = emitterOpacity >= 0.999;
+            mat.transparent = materialOpacity < 0.999;
+            mat.opacity = materialOpacity;
+            mat.depthWrite = materialOpacity >= 0.999;
             mat.transmission = spec.transmission;
             mat.thickness = 0.65;
             mat.attenuationColor.set(spec.color);
           }
         } else {
           mat.transmission = 0;
-          mat.transparent = emitterOpacity < 0.999;
-          mat.opacity = emitterOpacity;
-          mat.depthWrite = emitterOpacity >= 0.999;
+          mat.transparent = materialOpacity < 0.999;
+          mat.opacity = materialOpacity;
+          mat.depthWrite = materialOpacity >= 0.999;
         }
 
+        if (spec.hasCustomOpacity && !mat.alphaTest) { mat.transparent = true; mat.depthWrite = false; }
         if (spec.emissiveIntensity > 0.01) {
-          mat.emissive.set(spec.color);
+          mat.emissive.set(spec.importedEmission || spec.hasCustomEmissive ? spec.emissiveColor || '#ffffff' : spec.color);
           mat.emissiveIntensity = spec.emissiveIntensity;
         } else {
           mat.emissive.set('#000000');
@@ -1081,6 +1094,9 @@ export async function importModelFromFile(
         const hasAlbedoImg = Boolean(stdMat?.map?.image);
         const hasNormalImg = Boolean(stdMat?.normalMap?.image);
         const hasRoughImg = Boolean(stdMat?.roughnessMap?.image);
+        const hasMetalImg = Boolean(stdMat?.metalnessMap?.image);
+        const hasEmissiveImg = Boolean(stdMat?.emissiveMap?.image);
+        const emissionPeak=stdMat?.emissive ? Math.max(stdMat.emissive.r,stdMat.emissive.g,stdMat.emissive.b) : 0;
 
         const normalScaleVal =
           stdMat?.normalScale && typeof stdMat.normalScale.x === 'number'
@@ -1093,16 +1109,26 @@ export async function importModelFromFile(
           color: col,
           roughness: Math.max(0.03, Math.min(1, roughness)),
           metalness: Math.max(0, Math.min(1, metalness)),
-          ior: 1.5,
-          transmission: 0,
-          clearcoat: 0.1,
-          emissiveIntensity: 0,
+          surfaceOpacity: Math.max(0, Math.min(1, stdMat && typeof stdMat.opacity === 'number' ? stdMat.opacity : 1)),
+          ior: (stdMat as THREE.MeshPhysicalMaterial)?.ior ?? 1.5,
+          transmission: (stdMat as THREE.MeshPhysicalMaterial)?.transmission ?? 0,
+          clearcoat: (stdMat as THREE.MeshPhysicalMaterial)?.clearcoat ?? 0.1,
+          // Separate the linear glTF factor into peak strength and normalized tint.
+          // Native grayscale factors now become the exact Helios emission slider,
+          // including zero (which can be increased without losing the source map).
+          emissiveIntensity: emissionPeak * (stdMat?.emissiveIntensity ?? 1),
+          emissiveColor: emissionPeak > 0 ? '#' + stdMat!.emissive.clone().multiplyScalar(1/emissionPeak).getHexString() : '#ffffff',
+          importedEmission: hasEmissiveImg || emissionPeak > 0,
+          hasCustomEmissive: hasEmissiveImg,
+          hasCustomOpacity: hasAlbedoImg && Boolean(stdMat?.transparent || stdMat?.alphaTest),
+          alphaCutoff: stdMat?.alphaTest || 0,
           texturePreset: 'none',
           uvScale: 1.0,
           normalStrength: normalScaleVal,
           hasCustomAlbedo: hasAlbedoImg,
           hasCustomNormal: hasNormalImg,
           hasCustomRoughness: hasRoughImg,
+          hasCustomMetalness: hasMetalImg,
         });
       }
     }
@@ -1141,50 +1167,64 @@ export async function importModelFromFile(
     const reserved: number[] = [];
     const staged = new Map<string, number>();
     try {
-      for (const spec of materials) {
-        const stdMat = srcMaterialBySpecId.get(spec.id);
-        const hasAlbedoImg = Boolean(stdMat?.map?.image);
-        const hasNormalImg = Boolean(stdMat?.normalMap?.image);
-        const hasRoughImg = Boolean(stdMat?.roughnessMap?.image);
+    for (const spec of materials) {
+      const stdMat = srcMaterialBySpecId.get(spec.id);
+      const hasAlbedoImg = Boolean(stdMat?.map?.image);
+      const hasNormalImg = Boolean(stdMat?.normalMap?.image);
+      const hasRoughImg = Boolean(stdMat?.roughnessMap?.image);
+      const hasMetalImg = Boolean(stdMat?.metalnessMap?.image);
 
-        if (hasAlbedoImg || hasNormalImg || hasRoughImg) {
-          const geoms = geometriesBySpecId.get(spec.id) ?? [];
-          const uvInfo = analyzeGeometriesUV(geoms);
-          const customLayer = textureManager.allocateCustomLayer('none', uvInfo.isAtlas);
-          reserved.push(customLayer);
+      if (hasAlbedoImg || hasNormalImg || hasRoughImg || hasMetalImg || stdMat?.emissiveMap?.image) {
+        const geoms = geometriesBySpecId.get(spec.id) ?? [];
+        const uvInfo = analyzeGeometriesUV(geoms);
+        const customLayer = textureManager.allocateCustomLayer('none', uvInfo.isAtlas);
+        reserved.push(customLayer);
 
-          if (stdMat?.map?.image) {
-            textureManager.writeImageToLayer(
-              customLayer,
-              'albedo',
-              stdMat.map.image as CanvasImageSource,
-              Boolean(stdMat.map.flipY),
-              uvInfo,
-            );
-          }
-          if (stdMat?.normalMap?.image) {
-            textureManager.writeImageToLayer(
-              customLayer,
-              'normal',
-              stdMat.normalMap.image as CanvasImageSource,
-              Boolean(stdMat.normalMap.flipY),
-              uvInfo,
-            );
-          }
-          if (stdMat?.roughnessMap?.image) {
-            textureManager.writeImageToLayer(
-              customLayer,
-              'roughness',
-              stdMat.roughnessMap.image as CanvasImageSource,
-              Boolean(stdMat.roughnessMap.flipY),
-              uvInfo,
-            );
-          }
-          staged.set(spec.id, customLayer);
-        } else {
-          staged.set(spec.id, 0);
+        if (stdMat?.map?.image) {
+          textureManager.writeImageToLayer(
+            customLayer,
+            'albedo',
+            stdMat.map.image as CanvasImageSource,
+            Boolean(stdMat.map.flipY),
+            uvInfo,
+            spec.hasCustomOpacity,
+          );
         }
+        if (stdMat?.normalMap?.image) {
+          textureManager.writeImageToLayer(
+            customLayer,
+            'normal',
+            stdMat.normalMap.image as CanvasImageSource,
+            Boolean(stdMat.normalMap.flipY),
+            uvInfo,
+          );
+        }
+        if (stdMat?.roughnessMap?.image) {
+          textureManager.writeImageToLayer(
+            customLayer,
+            'roughness',
+            stdMat.roughnessMap.image as CanvasImageSource,
+            Boolean(stdMat.roughnessMap.flipY),
+            uvInfo,
+          );
+        }
+        if (stdMat?.metalnessMap?.image) {
+          textureManager.writeImageToLayer(
+            customLayer,
+            'metalness',
+            stdMat.metalnessMap.image as CanvasImageSource,
+            Boolean(stdMat.metalnessMap.flipY),
+            uvInfo,
+          );
+        }
+        if (stdMat?.emissiveMap?.image) {
+          textureManager.writeImageToLayer(customLayer, 'emissive', stdMat.emissiveMap.image as CanvasImageSource, Boolean(stdMat.emissiveMap.flipY), uvInfo);
+        }
+        staged.set(spec.id, customLayer);
+      } else {
+        staged.set(spec.id, 0);
       }
+    }
       for (const [id, layer] of staged) materialLayerMap.set(id, layer);
     } catch (error) {
       for (const layer of reserved) textureManager.releaseCustomLayer(layer);

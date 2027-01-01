@@ -34,7 +34,7 @@ import {
   RayTracerSettings,
   RenderStats,
   StudioLight,
-  TextureSlot,
+  MaterialMapSlot,
 } from '../types/studio';
 import { kelvinToHex } from '../utils/color';
 
@@ -67,13 +67,16 @@ interface BottomDockProps {
   onUpdateMaterial: (id: string, patch: Partial<MaterialSpec>) => void;
   onResetMaterial: (id: string) => void;
   onApplyMaterialPreset: (id: string, preset: MaterialPreset) => void;
-  onUploadTextureClick: (materialId: string, slot: TextureSlot) => void;
-  getTexturePreview: (materialId: string, slot: TextureSlot) => string | null;
+  onUploadTextureClick: (materialId: string, slot: MaterialMapSlot) => void;
+  getTexturePreview: (materialId: string, slot: MaterialMapSlot) => string | null;
 
   // Ray Tracer Settings
   settings: RayTracerSettings;
   onUpdateSettings: (patch: Partial<RayTracerSettings>) => void;
   onRestartTrace: () => void;
+  renderSize:string; onRenderSize:(size:string)=>void;
+  outputBusy:boolean; outputProgress:string; outputAvailable:boolean;
+  onSizedRender:()=>void;onCancelOutput:()=>void;onSaveOutput:()=>void;
   stats: RenderStats;
 
   // Camera
@@ -128,6 +131,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   settings,
   onUpdateSettings,
   onRestartTrace,
+  renderSize,onRenderSize,outputBusy,outputProgress,outputAvailable,onSizedRender,onCancelOutput,onSaveOutput,
   stats,
   fov,
   turntable,
@@ -136,6 +140,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   onToggleTurntable,
 }) => {
   const [materialPresetsOpen, setMaterialPresetsOpen] = React.useState(false);
+  const panelRef=React.useRef<HTMLDivElement>(null);
+  React.useEffect(()=>{if(panelRef.current)panelRef.current.scrollTop=0;},[activeTab]);
   if (zenMode) return null;
 
   const activeLight = lights.find((l) => l.id === selectedLightId) ?? lights[0];
@@ -144,7 +150,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
 
   return (
     <div
-      className="fixed bottom-0 left-1/2 -translate-x-1/2 z-30 w-[calc(100vw-20px)] max-w-[940px] flex flex-col items-center pointer-events-none"
+      className="studio-control-dock z-30 flex flex-col items-center pointer-events-none"
       style={{ paddingBottom: 'max(12px, env(safe-area-inset-bottom))' }}
     >
       {/* Collapse / Expand Toggle Handle */}
@@ -172,8 +178,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           className="pointer-events-auto w-full rounded-2xl bg-[#131519]/96 border border-white/[0.1] shadow-2xl overflow-hidden"
         >
           {/* Tab Bar + Quick Progress Readout */}
-          <div className="flex items-center justify-between gap-2 px-3 pt-2 pb-2 border-b border-white/[0.07] overflow-x-auto no-scrollbar">
-            <div className="flex items-center gap-1">
+          <div className="studio-dock-tabbar flex items-center justify-between gap-2 px-3 pt-2 pb-2 border-b border-white/[0.07] overflow-x-auto no-scrollbar">
+            <div className="studio-dock-tabs flex items-center gap-1">
               {TABS.map((tab) => {
                 const Icon = tab.icon;
                 const active = activeTab === tab.id;
@@ -211,7 +217,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
 
           {/* Active Tab Panel */}
           <div
-            className="p-3.5 md:p-4 overflow-y-auto overscroll-contain touch-pan-y"
+            ref={panelRef} data-testid="studio-panel"
+            className="studio-dock-panel p-3.5 md:p-4 overflow-y-auto overscroll-contain touch-pan-y"
             style={{
               maxHeight:
                 activeTab === 'materials' && materialPresetsOpen
@@ -534,24 +541,8 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                       className="w-8 h-8 rounded cursor-pointer bg-transparent border-0"
                     />
                   </div>
-                  <SliderControl
-                    label="Roughness"
-                    valueDisplay={activeMaterial.roughness.toFixed(2)}
-                    min={0.02}
-                    max={1}
-                    step={0.01}
-                    value={activeMaterial.roughness}
-                    onChange={(v) => onUpdateMaterial(activeMaterial.id, { roughness: v })}
-                  />
-                  <SliderControl
-                    label="Metalness"
-                    valueDisplay={activeMaterial.metalness.toFixed(2)}
-                    min={0}
-                    max={1}
-                    step={0.01}
-                    value={activeMaterial.metalness}
-                    onChange={(v) => onUpdateMaterial(activeMaterial.id, { metalness: v })}
-                  />
+
+
                   <SliderControl
                     label="Transmission"
                     valueDisplay={activeMaterial.transmission.toFixed(2)}
@@ -570,7 +561,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                     value={activeMaterial.ior}
                     onChange={(v) => onUpdateMaterial(activeMaterial.id, { ior: v })}
                   />
-                  <SliderControl label="Emission" valueDisplay={activeMaterial.emissiveIntensity.toFixed(2)} min={0} max={6} step={0.05} value={activeMaterial.emissiveIntensity} onChange={(v) => onUpdateMaterial(activeMaterial.id, { emissiveIntensity: v })} />
+
                   {activeMaterial.emissiveIntensity > 0.01 && (
                     <SliderControl label="Emitter opacity" valueDisplay={`${Math.round((activeMaterial.emissiveOpacity ?? 1) * 100)}%`} min={0.05} max={1} step={0.01} value={activeMaterial.emissiveOpacity ?? 1} onChange={(v) => onUpdateMaterial(activeMaterial.id, { emissiveOpacity: v })} />
                   )}
@@ -583,19 +574,22 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                       <span className="block text-[11px] font-medium text-[#C4C9D0]">Texture maps</span>
                       <span className="text-[10px] text-[#858B94]">
                         {PBR_TEXTURE_PRESETS.find((tex) => tex.id === activeMaterial.texturePreset)?.label ?? 'Custom'}
-                        {activeMaterial.hasCustomAlbedo || activeMaterial.hasCustomNormal || activeMaterial.hasCustomRoughness
+                        {activeMaterial.hasCustomAlbedo || activeMaterial.hasCustomNormal || activeMaterial.hasCustomRoughness || activeMaterial.hasCustomMetalness || activeMaterial.hasCustomEmissive || activeMaterial.hasCustomOpacity || activeMaterial.displacementPreview
                           ? ' + uploaded maps'
                           : ' · UV mapped'}
                       </span>
                     </div>
                     <div className="flex gap-1.5">
-                      {(activeMaterial.hasCustomAlbedo || activeMaterial.hasCustomNormal || activeMaterial.hasCustomRoughness) && (
+                      {(activeMaterial.hasCustomAlbedo || activeMaterial.hasCustomNormal || activeMaterial.hasCustomRoughness || activeMaterial.hasCustomMetalness || activeMaterial.hasCustomEmissive || activeMaterial.hasCustomOpacity || activeMaterial.displacementPreview) && (
                         <button
                           type="button"
                           onClick={() => onUpdateMaterial(activeMaterial.id, {
                             hasCustomAlbedo: false,
                             hasCustomNormal: false,
                             hasCustomRoughness: false,
+                            hasCustomMetalness:false,hasCustomEmissive:false,hasCustomOpacity:false,
+                            importedEmission:false,emissiveColor:undefined,alphaCutoff:0,
+                            displacementPreview:undefined,displacementStrength:0,
                           })}
                           className="min-h-9 px-2.5 rounded-lg border border-white/[0.08] bg-[#181B20] text-[10px] text-[#C4C9D0] hover:text-white"
                         >
@@ -617,29 +611,38 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                       </button>
                     </div>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <div className="studio-map-grid grid grid-cols-2 sm:grid-cols-4 gap-2">
                     {([
                       { slot: 'albedo', label: 'Albedo / Color', custom: activeMaterial.hasCustomAlbedo },
                       { slot: 'normal', label: 'Normal', custom: activeMaterial.hasCustomNormal },
                       { slot: 'roughness', label: 'Roughness', custom: activeMaterial.hasCustomRoughness },
-                    ] as { slot: TextureSlot; label: string; custom?: boolean }[]).map((item) => {
+                      { slot: 'metalness', label: 'Metalness', custom: activeMaterial.hasCustomMetalness },
+                      { slot: 'emissive', label: 'Emissive', custom: activeMaterial.hasCustomEmissive },
+                      { slot: 'opacity', label: 'Opacity', custom: activeMaterial.hasCustomOpacity },
+                      { slot: 'displacement', label: 'Height / displacement', custom: Boolean(activeMaterial.displacementPreview) },
+                    ] as { slot: MaterialMapSlot; label: string; custom?: boolean }[]).map((item) => {
                       const preview = getTexturePreview(activeMaterial.id, item.slot);
+                      const value=item.slot==='metalness'?activeMaterial.metalness:item.slot==='roughness'?activeMaterial.roughness:item.slot==='normal'?activeMaterial.normalStrength:item.slot==='opacity'?activeMaterial.surfaceOpacity??1:item.slot==='emissive'?activeMaterial.emissiveIntensity:null;
+                      const key=item.slot==='normal'?'normalStrength':item.slot==='opacity'?'surfaceOpacity':item.slot==='emissive'?'emissiveIntensity':item.slot==='roughness'?'roughness':'metalness';
                       return (
-                        <div key={item.slot} className="min-w-0 rounded-xl border border-white/[0.08] bg-[#181B20] p-2 flex items-center gap-2">
+                        <div key={item.slot} data-map-slot={item.slot} className="min-w-0 rounded-xl border border-white/[0.08] bg-[#181B20] p-2 flex items-center gap-2">
                           <div className="w-14 h-14 rounded-lg overflow-hidden bg-[#0d0f12] border border-white/[0.08] shrink-0">
                             {preview && <img src={preview} alt={item.label + ' texture preview'} className="w-full h-full object-cover" />}
                           </div>
                           <div className="min-w-0 flex-1">
                             <span className="block text-[10px] text-[#C4C9D0] truncate">{item.label}</span>
-                            <span className="block text-[9px] text-[#858B94]">{item.custom ? 'Uploaded map' : 'Preset map'}</span>
+                            <span className="block text-[9px] text-[#858B94]">{item.custom ? (item.slot==='displacement'?((activeMaterial.displacementTriangles??0).toLocaleString()+' render triangles'):'Uploaded / imported map') : ['metalness','emissive','opacity','displacement'].includes(item.slot)?'No uploaded map':'Preset map'}</span>
                             <button
                               type="button"
                               onClick={() => onUploadTextureClick(activeMaterial.id, item.slot)}
-                              className="mt-1 min-h-7 px-2 rounded-md border border-white/[0.08] text-[9px] text-[#C4C9D0] hover:border-[#F59E0B]/50 hover:text-white flex items-center gap-1"
+                              aria-label={'Change '+item.label+' map'}
+                              className="mt-1 min-h-9 px-2 rounded-md border border-white/[0.08] text-[9px] text-[#C4C9D0] hover:border-[#F59E0B]/50 hover:text-white flex items-center gap-1"
                             >
                               <ImagePlus className="w-3 h-3" />
                               Change
                             </button>
+                            {value!==null&&<label className="flex items-center gap-1 text-[10px]"> <input type="range" aria-label={item.label+' strength'} className="studio-slider min-w-0" min={item.slot==='roughness'?.02:0} max={item.slot==='emissive'?6:item.slot==='normal'?4:1} step={.01} value={value} onChange={e=>onUpdateMaterial(activeMaterial.id,{[key]:Number(e.target.value)})}/><output>{value.toFixed(2)}</output></label>}
+                            {item.slot==='displacement'&&item.custom&&<HeightStrength key={activeMaterial.id+'-'+activeMaterial.displacementPreview} value={activeMaterial.displacementStrength??0} onApply={v=>onUpdateMaterial(activeMaterial.id,{displacementStrength:v})}/>}
                           </div>
                         </div>
                       );
@@ -651,10 +654,10 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                     <SliderControl label="Offset U" valueDisplay={(activeMaterial.uvOffsetX ?? 0).toFixed(2)} min={-1} max={1} step={0.01} value={activeMaterial.uvOffsetX ?? 0} onChange={(v) => onUpdateMaterial(activeMaterial.id, { uvOffsetX: v })} />
                     <SliderControl label="Offset V" valueDisplay={(activeMaterial.uvOffsetY ?? 0).toFixed(2)} min={-1} max={1} step={0.01} value={activeMaterial.uvOffsetY ?? 0} onChange={(v) => onUpdateMaterial(activeMaterial.id, { uvOffsetY: v })} />
                     <SliderControl label="Rotation" valueDisplay={`${Math.round(activeMaterial.uvRotation ?? 0)}°`} min={-180} max={180} step={1} value={activeMaterial.uvRotation ?? 0} onChange={(v) => onUpdateMaterial(activeMaterial.id, { uvRotation: v })} />
-                    <SliderControl label="Normal / height relief" valueDisplay={activeMaterial.normalStrength.toFixed(2)} min={0} max={4} step={0.05} value={activeMaterial.normalStrength} onChange={(v) => onUpdateMaterial(activeMaterial.id, { normalStrength: v })} />
+
                   </div>
                   <p className="text-[10px] leading-relaxed text-[#858B94]">
-                    Height detail is currently carried by the normal map; it affects shading, not the mesh silhouette.
+                    Height: load a non-interlaced 8/16-bit grayscale PNG (up to 2K). The private render mesh is subdivided; zero restores the exact source shape. Maximum 65,536 displaced triangles. Normal maps remain shading-only.
                   </p>
                 </div>
               </div>
@@ -662,6 +665,14 @@ export const BottomDock: React.FC<BottomDockProps> = ({
 
             {activeTab === 'raytracer' && (
               <div className="space-y-3">
+                <section className="rounded-xl border border-white/10 p-2 space-y-2" aria-label="Sized render output">
+                  <label className="text-xs flex items-center justify-between gap-2">PNG resolution<select aria-label="PNG resolution" disabled={outputBusy} className="bg-[#181B20] rounded-lg min-h-10 p-2" value={renderSize} onChange={e=>onRenderSize(e.target.value)}>
+                    {['256x256','384x256','512x512','1024x1024','1280x720','720x1280','1920x1080','1080x1920'].map(s=><option key={s} value={s}>{s.replace('x',' × ')}</option>)}
+                  </select></label>
+                  <div className="flex gap-2">{outputBusy?<button type="button" onClick={onCancelOutput} className="min-h-10 px-3 rounded-lg border border-white/15">Cancel render</button>:<button type="button" onClick={onSizedRender} className="min-h-10 px-3 rounded-lg bg-[#F59E0B] text-black font-medium">Render PNG</button>}
+                  <button type="button" disabled={!outputAvailable||outputBusy} onClick={onSaveOutput} className="min-h-10 px-3 rounded-lg border border-white/15 disabled:opacity-40">Save PNG</button></div>
+                  <p role="status" className="text-[11px] text-[#9BA1A6]">{outputProgress||'Render the current camera at an exact resolution. Preview resumes on completion or cancellation.'}</p>
+                </section>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
                     {ENV_OPTIONS.map((env) => {
@@ -841,3 +852,9 @@ const SliderControl: React.FC<SliderControlProps> = ({
     />
   </label>
 );
+
+function HeightStrength({value,onApply}:{value:number,onApply:(value:number)=>void}){
+ const [draft,setDraft]=React.useState(value);
+ React.useEffect(()=>setDraft(value),[value]);
+ return <div className="mt-1 text-[10px]"><label>Height strength <output>{Math.round(draft*100)}%</output><input className="studio-slider" aria-label="Height strength" type="range" min={0} max={1} step={.01} value={draft} onChange={e=>setDraft(Number(e.target.value))}/></label><button type="button" className="min-h-9 px-2 rounded-md border border-white/10 text-xs" onClick={()=>onApply(draft)}>Apply height</button></div>;
+}

@@ -50,7 +50,9 @@ export type PbrTexturePresetId =
   | 'plaster'
   | 'corten-steel';
 
-export type TextureSlot = 'albedo' | 'normal' | 'roughness';
+export type TextureSlot = 'albedo' | 'normal' | 'roughness' | 'metalness' | 'emissive' | 'opacity';
+
+export type MaterialMapSlot = TextureSlot | 'displacement';
 
 export interface MaterialSpec {
   id: string;
@@ -70,10 +72,20 @@ export interface MaterialSpec {
   uvOffsetY?: number;
   uvRotation?: number;
   normalStrength: number;
+  surfaceOpacity?: number;
   emissiveOpacity?: number;
   hasCustomAlbedo?: boolean;
   hasCustomNormal?: boolean;
   hasCustomRoughness?: boolean;
+  hasCustomMetalness?: boolean;
+  hasCustomEmissive?: boolean;
+  hasCustomOpacity?: boolean;
+  emissiveColor?: string;
+  importedEmission?: boolean;
+  alphaCutoff?: number;
+  displacementPreview?: string;
+  displacementStrength?: number;
+  displacementTriangles?: number;
 }
 
 export interface RayTracerSettings {

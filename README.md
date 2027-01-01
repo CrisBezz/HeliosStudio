@@ -1,10 +1,16 @@
 # Helios Studio
 
-**Release:** 0.1.6
+**Release:** 0.1.7
 
 **Live app:** [https://crisbezz.github.io/HeliosStudio/](https://crisbezz.github.io/HeliosStudio/)
 
 Real-time GPU path tracing and interactive PBR lighting preview studio for 3D modeling workflows on iPad and desktop browsers.
+
+## 0.1.7 — BoxLab renderer parity
+- Seven PBR slots: Color, Normal, Roughness, Metalness, Emissive, Opacity and Height. Supported GLB factors/packed maps, independent map uploads and scalar controls. Accept 2K source textures (bounded internal 1024px, 512px emissive; eight custom material slots).
+- Upload 8/16-bit grayscale Height PNG separately, up to 2048×2048, with bounded actual displacement (65,536 triangles); adjust and Apply, zero restores the original render mesh. Original file untouched.
+- Compact right dock in landscape, portrait bottom dock, improved tab scrolling and map-adjacent strength controls.
+- Exact sized ray-traced PNG output (draft through HD landscape or portrait), cancel and explicit Save PNG. Original Live PBR, Split and capture remain.
 
 ## Features
 

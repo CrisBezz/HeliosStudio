@@ -1,3 +1,9 @@
+## 1 January 2027 — Helios Studio 0.1.7, BoxLab parity
+Cris requested standalone Helios refinement after BoxLab .1517. Protect standalone .0.1.6 iPad PASS and BoxLab (unchanged). Selective port of actual BoxLab .1516 path tracer, texture channels and bounded Height geometry; retained standalone H1/H2 leases, latest import, abort and live scene staging. PBR view now includes emissive, metalness and texture opacity, ray trace follows source factors and alpha. Seven independent map cards, 2K uploads accepted (bounded internal 1024px, emissive 512px); explicit 8/16-bit non-interlaced grayscale 2K Height, bounded 65,536 triangles in private render geometry, exact zero/source restore. Standard GLB embeds six standard channels only; Height is uploaded separately. Existing eight-custom-material limit remains; no arbitrary Material Maker graph, live BoxLab scene bridge or export of source mesh.
+Landscape right dock; original portrait bottom dock and gallery scroll; tab switches reset scroll. Sized PNG render (256–1920 presets, chosen samples, actual output pixel dimensions), cancel restores viewport, save on explicit tap. Keep original capture, PBR/split/trace and built-in project gallery.
+Tests: actual local 13 behavior checks, lint and Pages-base production build; browser evidence in DEV_HISTORY. No dependencies changed; original Bun lock retained. Physical iPad approval pending.
+Next: actual artist projects, optional portable render setup, bulk material import/Poly Haven if requested. Avoid further renderer replacement.
+
 ## 18 November 2026 — Helios Studio 0.1.6 user PASS
 
 Cris confirms PASS. Protect H2 latest-project import ownership, failed import isolation, and stale map decode cancellation during Restore or project replacement. Pages run 44274786054 succeeded and the live 0.1.6 marker was verified. BoxLab UV3 is next.

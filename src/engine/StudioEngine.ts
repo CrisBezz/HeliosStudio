@@ -7,6 +7,9 @@ import { buildBuiltinProject, BuiltProject, importModelFromFile, disposeProjectM
 import { GPUPathTracer } from './pathTracer';
 import { CUSTOM_LAYER_OFFSET, PbrTextureManager, PRESET_TO_LAYER } from './textures';
 import { analyzeGeometriesUV } from './uvCleanup';
+import { HeightSession } from './height-session';
+import { decodeNomadHeightPNG } from './height-png.js';
+import { previewHeight } from './displacement';
 import {
   BuiltinProjectId,
   CameraPreset,
@@ -16,7 +19,7 @@ import {
   RenderMode,
   RenderStats,
   StudioLight,
-  TextureSlot,
+  MaterialMapSlot,
 } from '../types/studio';
 import { CAMERA_PRESETS } from '../data/presets';
 import { cartesianToSpherical, kelvinToRgb, sphericalToCartesian } from '../utils/color';
@@ -46,6 +49,8 @@ export class StudioEngine {
   private textureManager: PbrTextureManager;
   private readonly pendingTextureUploads = new Map<string, { layer: number }>();
   private importRequest?: object;
+  private height = new HeightSession();
+  private heightRequests = new Map<string, object>();
   private materialLayerMap = new Map<string, number>();
   private pathTracer: GPUPathTracer;
   private raycaster = new THREE.Raycaster();
@@ -89,6 +94,7 @@ export class StudioEngine {
   private lastFrameTime = performance.now();
   private disposed = false;
   private initialized = false;
+  private sizedJob?: {cancelled:boolean};
 
   // Pointer tap discrimination
   private pointerDownPos = { x: 0, y: 0 };
@@ -178,6 +184,7 @@ export class StudioEngine {
     };
 
     this.controls.addEventListener('start', () => {
+      this.cancelSizedRender();
       this.camTransitionActive = false;
       this.setInteracting(true);
     });
@@ -270,6 +277,7 @@ export class StudioEngine {
   }
 
   private handleContextLost = (e: Event) => {
+    this.cancelSizedRender();
     e.preventDefault();
     this.callbacks.onContextLost(true);
   };
@@ -361,6 +369,7 @@ export class StudioEngine {
   }
 
   public syncLights(lights: StudioLight[]) {
+    this.cancelSizedRender();
     this.lights = lights;
     for (const l of lights) {
       const [x, y, z] = sphericalToCartesian(l.azimuth, l.elevation, l.distance);
@@ -432,6 +441,7 @@ export class StudioEngine {
   }
 
   public setRenderMode(mode: RenderMode) {
+    this.cancelSizedRender();
     this.renderMode = mode;
     this.gizmosGroup.visible = this.settings.showLightGizmos && mode !== 'raytrace';
     this.setSelectedLight(this.selectedLightId);
@@ -447,6 +457,7 @@ export class StudioEngine {
   }
 
   public setTurntable(enabled: boolean) {
+    this.cancelSizedRender();
     this.turntable = enabled;
     if (enabled) {
       this.requestDraw();
@@ -454,6 +465,7 @@ export class StudioEngine {
   }
 
   public updateSettings(next: RayTracerSettings) {
+    this.cancelSizedRender();
     const needsReset =
       next.maxBounces !== this.settings.maxBounces ||
       next.clayMode !== this.settings.clayMode ||
@@ -538,15 +550,18 @@ export class StudioEngine {
     return this.materials;
   }
 
-  public getMaterialMapPreview(materialId: string, slot: TextureSlot): string | null {
+  public getMaterialMapPreview(materialId: string, slot: MaterialMapSlot): string | null {
     const material = this.materials.find((item) => item.id === materialId);
     const layer = this.materialLayerMap.get(materialId)
       ?? PRESET_TO_LAYER[material?.texturePreset ?? 'none']
       ?? 0;
+    if(slot==='displacement')return material?.displacementPreview??null;
+    if(slot==='emissive'&&!material?.hasCustomEmissive)return null;
     return this.textureManager.getMapPreviewDataUrl(layer, slot);
   }
 
   public loadBuiltinProject(id: BuiltinProjectId): MaterialSpec[] {
+    this.cancelSizedRender();
     this.importRequest = undefined;
     this.pendingTextureUploads.clear();
     this.textureManager.resetCustomCounter();
@@ -560,6 +575,7 @@ export class StudioEngine {
   }
 
   public async loadCustomFile(file: File): Promise<MaterialSpec[]> {
+    this.cancelSizedRender();
     if (this.disposed) throw new Error('Import cancelled: studio closed.');
     const request = {};
     this.importRequest = request;
@@ -593,6 +609,7 @@ export class StudioEngine {
   }
 
   private installBuiltProject(built: BuiltProject) {
+    this.height?.restore(); this.heightRequests?.clear();
     disposeProjectMeshes(this.projectRoot);
     this.projectRoot.clear();
 
@@ -622,6 +639,7 @@ export class StudioEngine {
   }
 
   public cancelMaterialTextureUpload(id: string) {
+    this.heightRequests?.delete(id);
     const pending = this.pendingTextureUploads.get(id);
     if (!pending) return;
     this.pendingTextureUploads.delete(id);
@@ -631,6 +649,17 @@ export class StudioEngine {
   }
 
   public updateMaterials(materials: MaterialSpec[]) {
+    this.cancelSizedRender();
+    // Resolve geometry against the immutable source; update ray BVH only after a
+    // complete candidate is valid. No accumulation restart can expose half a mesh.
+    if(this.currentProject&&this.height?.fields.size) {
+      const keys=['displacementStrength','displacementPreview','uvScale','uvScaleX','uvScaleY','uvOffsetX','uvOffsetY','uvRotation'] as const;
+      const changed=[...this.height.fields.keys()].some(id=>{
+        const before=this.materials.find(m=>m.id===id),after=materials.find(m=>m.id===id);
+        return !after || keys.some(k=>before?.[k]!==after[k]);
+      });
+      if(changed){this.bvhResult=this.height.update(this.currentProject,this.projectRoot,materials);this.pathTracer.setBVH(this.bvhResult);}
+    }
     const retainedIds = new Set(materials.map((material) => material.id));
     for (const [id, layer] of this.materialLayerMap) {
       if (!retainedIds.has(id)) {
@@ -638,6 +667,7 @@ export class StudioEngine {
         this.materialLayerMap.delete(id);
       }
     }
+    for (const id of this.heightRequests?.keys() ?? []) { if(!retainedIds.has(id)) this.heightRequests.delete(id); }
     for (const id of this.pendingTextureUploads.keys()) {
       if (!retainedIds.has(id)) this.cancelMaterialTextureUpload(id);
     }
@@ -654,11 +684,11 @@ export class StudioEngine {
         || prev.uvRotation !== spec.uvRotation) {
         threeMapsChanged = true;
       }
-      const hasCustom = Boolean(spec.hasCustomAlbedo || spec.hasCustomNormal || spec.hasCustomRoughness);
+      const hasCustom = Boolean(spec.hasCustomAlbedo || spec.hasCustomNormal || spec.hasCustomRoughness || spec.hasCustomMetalness || spec.hasCustomEmissive || spec.hasCustomOpacity);
       if (!hasCustom || (prev && prev.texturePreset !== spec.texturePreset)) {
         const layer = this.materialLayerMap.get(spec.id);
         if (layer !== undefined) this.textureManager.releaseCustomLayer(layer);
-        if (prev?.texturePreset !== spec.texturePreset || prev?.hasCustomAlbedo || prev?.hasCustomNormal || prev?.hasCustomRoughness) {
+        if (prev?.texturePreset !== spec.texturePreset || prev?.hasCustomAlbedo || prev?.hasCustomNormal || prev?.hasCustomRoughness || prev?.hasCustomMetalness || prev?.hasCustomEmissive || prev?.hasCustomOpacity) {
           this.cancelMaterialTextureUpload(spec.id);
         }
         this.materialLayerMap.set(spec.id, PRESET_TO_LAYER[spec.texturePreset] ?? 0);
@@ -682,16 +712,36 @@ export class StudioEngine {
 
   public async uploadMaterialTexture(
     materialId: string,
-    slot: TextureSlot,
+    slot: MaterialMapSlot,
     file: File,
   ): Promise<Partial<MaterialSpec>> {
+    this.cancelSizedRender();
     const spec = this.materials.find((m) => m.id === materialId);
+    if(slot==='displacement'){
+      if(!spec||!this.currentProject||this.disposed)throw Error('Material is no longer available.');
+      if(this.heightRequests.has(materialId)||this.pendingTextureUploads.has(materialId))throw Error('Wait for this material texture upload to finish.');
+      const request={},project=this.currentProject;
+      this.heightRequests.set(materialId,request);
+      const valid=()=>!this.disposed&&this.currentProject===project&&this.heightRequests.get(materialId)===request;
+      try{
+        if(file.size>16*1024*1024)throw Error('Height PNG exceeds 16 MiB.');
+        const field=await decodeNomadHeightPNG(new Uint8Array(await file.arrayBuffer()),true) as import('./displacement').HeightField;
+        if(!valid())throw new DOMException('Height upload cancelled.','AbortError');
+        const latest=this.materials.find(m=>m.id===materialId);if(!latest)throw new DOMException('Height upload cancelled.','AbortError');
+        const patch={displacementPreview:previewHeight(field),displacementStrength:latest.displacementStrength??.25};
+        const next=this.materials.map(m=>m.id===materialId?{...m,...patch}:m);
+        const fields=new Map(this.height.fields);fields.set(materialId,field);
+        this.bvhResult=this.height.update(project,this.projectRoot,next,fields);
+        this.pathTracer.setBVH(this.bvhResult);this.materials=next;
+        this.pathTracer.resetAccumulation();this.requestDraw();return patch;
+      }catch(error){if(!valid())throw new DOMException('Height upload cancelled.','AbortError');throw error;}finally{if(valid())this.heightRequests.delete(materialId);}
+    }
     const geoms =
       this.currentProject?.meshMap.get(materialId)?.map((m) => m.geometry as THREE.BufferGeometry) ?? [];
     const uvInfo = geoms.length > 0 ? analyzeGeometriesUV(geoms) : undefined;
 
     if (!spec || this.disposed) throw new Error('Material is no longer available.');
-    if (this.pendingTextureUploads.has(materialId)) throw new Error('Wait for this material texture upload to finish.');
+    if (this.pendingTextureUploads.has(materialId)||this.heightRequests?.has(materialId)) throw new Error('Wait for this material texture upload to finish.');
     const manager = this.textureManager;
     let layer = this.materialLayerMap.get(materialId) ?? 0;
     const newlyAllocated = layer < CUSTOM_LAYER_OFFSET;
@@ -724,6 +774,9 @@ export class StudioEngine {
       }
     }
     if (slot === 'roughness') patch.hasCustomRoughness = true;
+    if (slot === 'metalness') {patch.hasCustomMetalness = true;if(spec.metalness===0)patch.metalness=1;}
+    if (slot === 'opacity') {patch.hasCustomOpacity = true;patch.alphaCutoff=0;}
+    if (slot === 'emissive') {patch.hasCustomEmissive=true;patch.importedEmission=true;patch.emissiveColor='#ffffff';if(spec.emissiveIntensity===0)patch.emissiveIntensity=1;}
 
     this.materials = this.materials.map((m) => (m.id === materialId ? { ...m, ...patch } : m));
     if (this.currentProject) {
@@ -742,6 +795,7 @@ export class StudioEngine {
   }
 
   public setCameraPreset(preset: CameraPreset) {
+    this.cancelSizedRender();
     const cfg = CAMERA_PRESETS[preset];
     this.targetCamPos.set(...cfg.position);
     this.targetLookAt.set(...cfg.target);
@@ -752,6 +806,7 @@ export class StudioEngine {
   }
 
   public setFov(fov: number) {
+    this.cancelSizedRender();
     this.targetFov = fov;
     this.camera.fov = fov;
     this.camera.updateProjectionMatrix();
@@ -760,11 +815,46 @@ export class StudioEngine {
   }
 
   public restartAccumulation() {
+    this.cancelSizedRender();
     this.pathTracer.resetAccumulation();
     this.requestDraw();
   }
 
+  public cancelSizedRender(){if(this.sizedJob)this.sizedJob.cancelled=true;}
+
+  public async renderSizedPng(width:number,height:number,onProgress:(samples:number,target:number)=>void):Promise<string>{
+    const approved=['256x256','384x256','512x512','1024x1024','1280x720','720x1280','1920x1080','1080x1920'];
+    if(!approved.includes(width+'x'+height))throw Error('Choose a supported render size.');
+    if(this.sizedJob||this.importRequest||this.pendingTextureUploads.size||this.heightRequests.size)throw Error('Wait for the current render, import or map upload.');
+    if(this.camTransitionActive||this.turntable||this.isInteracting)throw Error('Wait for the camera to settle; stop turntable first.');
+    const job={cancelled:false};this.sizedJob=job;
+    const wait=(ms:number)=>new Promise<void>(r=>setTimeout(r,ms));
+    const check=()=>{if(job.cancelled||this.disposed||this.renderer.getContext().isContextLost())throw new DOMException('Render cancelled.','AbortError');};
+    try{
+      while(this.renderBusy){check();await wait(15);}
+      check();
+      const camera=this.camera.clone();camera.aspect=width/height;camera.updateProjectionMatrix();camera.updateMatrixWorld(true);
+      const settings={...this.settings};const lights=this.lights.map(l=>({...l})),materials=this.materials.map(m=>({...m}));
+      this.pathTracer.resize(width,height);this.pathTracer.resetAccumulation();onProgress(0,settings.maxSamples);
+      for(let i=0;i<settings.maxSamples;i++){
+        check();this.pathTracer.traceSample(camera,lights,materials,settings,false,this.materialLayerMap,this.textureManager);
+        // Keep one outstanding sample on a software adapter and let cancellation
+        // be processed between samples. Never replace the modelling camera.
+        if(this.isSoftwareGl){const gl=this.renderer.getContext() as WebGL2RenderingContext,sync=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0);gl.flush();try{while(sync&&gl.getSyncParameter(sync,gl.SYNC_STATUS)===gl.UNSIGNALED){check();await wait(8);}}finally{if(sync)gl.deleteSync(sync);}}
+        onProgress(i+1,settings.maxSamples);await wait(0);
+      }
+      check();const bytes=this.pathTracer.capturePixels(settings),canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
+      const ctx=canvas.getContext('2d')!,image=ctx.createImageData(width,height),row=width*4;
+      for(let y=0;y<height;y++) image.data.set(bytes.subarray((height-1-y)*row,(height-y)*row),y*row);
+      ctx.putImageData(image,0,0);return canvas.toDataURL('image/png');
+    }finally{
+      if(this.sizedJob===job)this.sizedJob=undefined;
+      if(!this.disposed){this.updatePathTracerResolution();this.pathTracer.resetAccumulation();this.requestDraw();}
+    }
+  }
+
   public captureSnapshot(): string {
+    if(this.sizedJob)throw Error('Wait for the sized render or cancel it first.');
     // Render synchronously into current frame right before toDataURL()
     if (this.renderMode === 'pbr') {
       this.renderer.render(this.scene, this.camera);
@@ -811,6 +901,7 @@ export class StudioEngine {
   }
 
   private handleResize = () => {
+    this.cancelSizedRender();
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
     this.camera.aspect = w / h;
@@ -822,6 +913,7 @@ export class StudioEngine {
   };
 
   private handlePointerDown = (e: PointerEvent) => {
+    this.cancelSizedRender();
     this.pointerDownPos = { x: e.clientX, y: e.clientY };
   };
 
@@ -897,7 +989,7 @@ export class StudioEngine {
   }
 
   private requestDraw() {
-    if (this.disposed || !this.initialized) return;
+    if (this.disposed || !this.initialized || this.sizedJob) return;
     if (this.renderBusy) {
       this.renderDirty = true;
       return;
@@ -1023,9 +1115,11 @@ export class StudioEngine {
   }
 
   public dispose() {
+    this.cancelSizedRender();
     this.disposed = true;
     this.importRequest = undefined;
     this.pendingTextureUploads.clear();
+    this.heightRequests?.clear();this.height?.restore();disposeProjectMeshes(this.projectRoot);
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
     window.clearTimeout(this.interactionCooldownTimer);

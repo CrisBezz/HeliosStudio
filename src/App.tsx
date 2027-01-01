@@ -21,7 +21,7 @@ import {
   RenderMode,
   RenderStats,
   StudioLight,
-  TextureSlot,
+  MaterialMapSlot,
 } from './types/studio';
 
 export default function App() {
@@ -32,7 +32,7 @@ export default function App() {
   const importRequestRef = useRef<object | null>(null);
   const pendingTexUploadRef = useRef<{
     materialId: string;
-    slot: TextureSlot;
+    slot: MaterialMapSlot;
     engine: StudioEngine;
     project: ReturnType<StudioEngine['getProjectIdentity']>;
   } | null>(null);
@@ -58,6 +58,10 @@ export default function App() {
   const [dockCollapsed, setDockCollapsed] = useState<boolean>(false);
   const [zenMode, setZenMode] = useState<boolean>(false);
   const [contextLost, setContextLost] = useState<boolean>(false);
+  const [renderSize,setRenderSize]=useState('1024x1024');
+  const [outputBusy,setOutputBusy]=useState(false);
+  const [outputProgress,setOutputProgress]=useState('');
+  const [outputFile,setOutputFile]=useState<{url:string,name:string}|null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const [stats, setStats] = useState<RenderStats>({
@@ -219,13 +223,13 @@ export default function App() {
   const handleUpdateMaterial = (id: string, patch: Partial<MaterialSpec>) => {
     const engine = engineRef.current;
     if (!engine) return;
-    if (patch.hasCustomAlbedo === false && patch.hasCustomNormal === false && patch.hasCustomRoughness === false) {
+    if (patch.hasCustomAlbedo === false && patch.hasCustomNormal === false && patch.hasCustomRoughness === false && patch.hasCustomMetalness === false && patch.hasCustomEmissive === false && patch.hasCustomOpacity === false) {
       engine.cancelMaterialTextureUpload(id);
       if (pendingTexUploadRef.current?.materialId === id) pendingTexUploadRef.current = null;
     }
     const next = engine.getMaterials().map((m) => (m.id === id ? { ...m, ...patch } : m));
-    engine.updateMaterials(next);
-    setMaterials(next);
+    try {engine.updateMaterials(next);setMaterials(engine.getMaterials());}
+    catch(error){showNotice(error instanceof Error?error.message:'Material change could not be applied.');setMaterials(engine.getMaterials());}
   };
 
   const handleResetMaterial = (id: string) => {
@@ -241,7 +245,7 @@ export default function App() {
       transmission: defaults.transmission,
       clearcoat: defaults.clearcoat,
       emissiveIntensity: defaults.emissiveIntensity,
-      texturePreset: defaults.texturePreset,
+      texturePreset: current.hasCustomAlbedo||current.hasCustomNormal||current.hasCustomRoughness||current.hasCustomMetalness||current.hasCustomEmissive||current.hasCustomOpacity ? current.texturePreset : defaults.texturePreset,
       uvScale: defaults.uvScale,
       uvScaleX: defaults.uvScaleX ?? defaults.uvScale,
       uvScaleY: defaults.uvScaleY ?? defaults.uvScale,
@@ -250,10 +254,15 @@ export default function App() {
       uvRotation: defaults.uvRotation ?? 0,
       normalStrength: defaults.normalStrength,
       emissiveOpacity: defaults.emissiveOpacity ?? 1,
+      surfaceOpacity: defaults.surfaceOpacity ?? 1,
+      displacementStrength: defaults.displacementStrength ?? 0,
       // Uploaded texture images are user assets, so reset their active slots separately.
       hasCustomAlbedo: current.hasCustomAlbedo,
       hasCustomNormal: current.hasCustomNormal,
       hasCustomRoughness: current.hasCustomRoughness,
+      hasCustomMetalness: current.hasCustomMetalness,
+      hasCustomEmissive: current.hasCustomEmissive,
+      hasCustomOpacity: current.hasCustomOpacity,
     });
   };
 
@@ -278,10 +287,13 @@ export default function App() {
       hasCustomAlbedo: false,
       hasCustomNormal: false,
       hasCustomRoughness: false,
+      hasCustomMetalness:false,hasCustomEmissive:false,hasCustomOpacity:false,
+      importedEmission:false,emissiveColor:undefined,alphaCutoff:0,surfaceOpacity:1,
+      displacementPreview:undefined,displacementStrength:0,
     });
   };
 
-  const handleUploadTextureClick = (materialId: string, slot: TextureSlot) => {
+  const handleUploadTextureClick = (materialId: string, slot: MaterialMapSlot) => {
     const engine = engineRef.current;
     if (!engine) return;
     pendingTexUploadRef.current = { materialId, slot, engine, project: engine.getProjectIdentity() };
@@ -304,7 +316,7 @@ export default function App() {
       if (!isCurrent()) return;
       setMaterials(engine.getMaterials());
       const slotLabel =
-        target.slot === 'albedo' ? 'Albedo' : target.slot === 'normal' ? 'Normal' : 'Roughness';
+        ({albedo:'Albedo',normal:'Normal',roughness:'Roughness',metalness:'Metalness',emissive:'Emissive',opacity:'Opacity',displacement:'Height'})[target.slot];
       showNotice(`Loaded ${slotLabel} map (${file.name})`);
     } catch (err) {
       if (isCurrent() && !(err instanceof DOMException && err.name === 'AbortError')) {
@@ -339,8 +351,21 @@ export default function App() {
     });
   };
 
+  const handleSizedRender=async()=>{
+    const engine=engineRef.current;if(!engine||outputBusy)return;
+    setOutputFile(null);setOutputBusy(true);
+    const [w,h]=renderSize.split('x').map(Number);
+    try{
+      const url=await engine.renderSizedPng(w,h,(samples,target)=>setOutputProgress(`${w} × ${h} · ${samples}/${target} spp`));
+      if(engineRef.current!==engine)return;
+      setOutputFile({url,name:`Helios-${w}x${h}-${Date.now()}.png`});setOutputProgress('Render ready. Tap Save PNG.');
+    }catch(error){if(engineRef.current===engine)setOutputProgress(error instanceof Error?error.message:'Render could not finish.');}
+    finally{if(engineRef.current===engine)setOutputBusy(false);}
+  };
+  const handleSaveOutput=()=>{if(!outputFile||outputBusy)return;const a=document.createElement('a');a.href=outputFile.url;a.download=outputFile.name;a.click();};
   const handleCapture = () => {
     if (!engineRef.current) return;
+    if(outputBusy){showNotice('Wait for the sized render or cancel it first.');return;}
     const dataUrl = engineRef.current.captureSnapshot();
     const link = document.createElement('a');
     link.download = `helios-render-${activeProjectId}-${Date.now()}.png`;
@@ -446,6 +471,9 @@ export default function App() {
         getTexturePreview={(materialId, slot) => engineRef.current?.getMaterialMapPreview(materialId, slot) ?? null}
         settings={settings}
         onUpdateSettings={handleUpdateSettings}
+        renderSize={renderSize} onRenderSize={setRenderSize} outputBusy={outputBusy}
+        outputProgress={outputProgress} outputAvailable={Boolean(outputFile)}
+        onSizedRender={handleSizedRender} onCancelOutput={()=>engineRef.current?.cancelSizedRender()} onSaveOutput={handleSaveOutput}
         onRestartTrace={() => engineRef.current?.restartAccumulation()}
         stats={stats}
         fov={fov}

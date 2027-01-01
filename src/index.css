@@ -103,3 +103,19 @@ input[type="range"].studio-slider::-moz-range-thumb {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* BoxLab-style compact right dock on landscape tablets; portrait retains
+   the accepted collapsible bottom layout. One scroll owner, 36px+ controls. */
+.studio-control-dock { position:fixed;bottom:0;left:50%;width:calc(100vw - 20px);max-width:940px;transform:translateX(-50%);-webkit-user-select:none;user-select:none;-webkit-touch-callout:none; }
+@media (min-width: 800px) and (orientation: landscape) {
+  .studio-control-dock { left:auto;right:max(8px,env(safe-area-inset-right));top:max(66px,calc(env(safe-area-inset-top) + 60px));bottom:auto;transform:none!important;translate:none!important;width:min(360px,calc(100vw - 16px));max-width:none;align-items:flex-end;padding-bottom:0!important; }
+  .studio-dock-tabbar { flex-wrap:wrap;overflow:visible; }
+  .studio-dock-tabs { width:100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .studio-dock-tabs button { min-width:0;padding-inline:6px;font-size:10px;gap:4px;justify-content:center; }
+  .studio-dock-tabs button svg { width:14px;height:14px;flex-shrink:0; }
+  .studio-dock-panel { max-height:min(64dvh,calc(100dvh - 205px))!important;padding:10px; }
+  .studio-dock-panel .grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .studio-dock-panel .studio-map-grid { grid-template-columns:1fr; }
+  .studio-dock-panel .studio-map-grid [data-map-slot] { min-height:62px; }
+  .studio-dock-panel .studio-map-grid [data-map-slot] span { white-space:normal; }
+}

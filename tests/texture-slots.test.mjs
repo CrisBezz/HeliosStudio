@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { build } from 'esbuild';
 import * as THREE from 'three';
+import {deflateSync} from 'node:zlib';
 const outfile=new URL('../.texture-tests.mjs',import.meta.url);
-await build({stdin:{contents:`export {PbrTextureManager} from './src/engine/textures'; export {StudioEngine} from './src/engine/StudioEngine'; export {importModelFromFile} from './src/engine/models';`,resolveDir:process.cwd(),loader:'ts'},outfile:outfile.pathname,bundle:true,platform:'node',format:'esm',packages:'external',plugins:[{name:'fixture-loader',setup(b){b.onResolve({filter:/^three\/addons\/loaders\/GLTFLoader.js$/},()=>({path:'loader',namespace:'fixture'}));b.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:`export class GLTFLoader {parse(buffer,path,resolve,reject){try{resolve({scene:globalThis.fixtureScene()})}catch(e){reject(e)}}}`,loader:'js'}));}}]});
-const {PbrTextureManager,StudioEngine,importModelFromFile}=await import(outfile.href);
+await build({stdin:{contents:`export {PbrTextureManager} from './src/engine/textures'; export {StudioEngine} from './src/engine/StudioEngine'; export {importModelFromFile,syncThreeMaterials} from './src/engine/models'; export {HeightSession} from './src/engine/height-session'; export {decodeNomadHeightPNG} from './src/engine/height-png.js';`,resolveDir:process.cwd(),loader:'ts'},outfile:outfile.pathname,bundle:true,platform:'node',format:'esm',packages:'external',plugins:[{name:'fixture-loader',setup(b){b.onResolve({filter:/^three\/addons\/loaders\/GLTFLoader.js$/},()=>({path:'loader',namespace:'fixture'}));b.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:`export class GLTFLoader {parse(buffer,path,resolve,reject){try{resolve({scene:globalThis.fixtureScene()})}catch(e){reject(e)}}}`,loader:'js'}));}}]});
+const {PbrTextureManager,StudioEngine,importModelFromFile,syncThreeMaterials,HeightSession,decodeNomadHeightPNG}=await import(outfile.href);
 await fs.unlink(outfile);
 const bytes=()=>new Uint8ClampedArray(1024*1024*4).fill(255);
 let pixelBytes=bytes();
@@ -96,4 +97,59 @@ test('cancelled decode cannot clear a replacement request or its reused layer',a
   assert.equal(e.materialLayerMap.get('a'),100);
   assert.equal(e.materials[0].hasCustomAlbedo,true);
  }finally{globalThis.URL=oldURL;globalThis.Image=oldImage;manager.dispose();}
+});
+
+test('PBR channels remain independent through uploads, previews and PBR view',()=>{
+ const manager=new PbrTextureManager(1),id=manager.allocateCustomLayer();
+ try{
+   const fill=(r,g,b,a=255)=>{for(let i=0;i<pixelBytes.length;i+=4){pixelBytes[i]=r;pixelBytes[i+1]=g;pixelBytes[i+2]=b;pixelBytes[i+3]=a;}};
+   fill(20,30,40);manager.writeImageToLayer(id,'albedo',{});
+   fill(180,180,180);manager.writeImageToLayer(id,'roughness',{});
+   fill(90,90,90);manager.writeImageToLayer(id,'metalness',{});
+   fill(70,70,70);manager.writeImageToLayer(id,'opacity',{});
+   fill(240,10,5);manager.writeImageToLayer(id,'emissive',{});
+   assert.deepEqual(Array.from(manager.customAlbedoBytes.slice(0,4)),[20,30,40,70]);
+   assert.equal(manager.customRoughMetalBytes[1],180);assert.equal(manager.customRoughMetalBytes[2],90);
+   assert.deepEqual(Array.from(manager.customEmissiveBytes.slice(0,4)),[240,10,5,255]);
+   fill(33,44,55);manager.writeImageToLayer(id,'albedo',{});assert.deepEqual(Array.from(manager.customAlbedoBytes.slice(0,4)),[33,44,55,70]);
+   const map=manager.getThreeMapsForLayer(id);assert.equal(map.roughnessMap,map.metalnessMap);assert.equal(map.emissiveMap.image.width,512);
+   const mesh=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshPhysicalMaterial());
+   const spec={id:'x',color:'#ffffff',roughness:.7,metalness:.6,ior:1.5,clearcoat:0,transmission:0,emissiveIntensity:.65,normalStrength:1,texturePreset:'none',uvScale:1,hasCustomMetalness:true,hasCustomEmissive:true,hasCustomOpacity:true,emissiveColor:'#ffffff',surfaceOpacity:.8};
+   syncThreeMaterials(new Map([['x',[mesh]]]),[spec],false,false,manager,new Map([['x',id]]));
+   assert(mesh.material.transparent);assert.equal(mesh.material.opacity,.8);assert.equal(mesh.material.emissiveIntensity,.65);assert(mesh.material.emissiveMap&&mesh.material.metalnessMap);assert.equal(mesh.material.emissive.getHexString(),'ffffff');
+   syncThreeMaterials(new Map([['x',[mesh]]]),[spec],true,false,manager,new Map([['x',id]]));assert.equal(mesh.material.emissiveMap,null);assert.equal(mesh.material.metalnessMap,null);assert.equal(mesh.material.transparent,false);
+   mesh.geometry.dispose();mesh.material.dispose();
+   manager.releaseCustomLayer(id);assert.equal(manager.allocateCustomLayer(),id);assert.equal(manager.customEmissiveBytes[0],0);
+ }finally{pixelBytes.fill(255);manager.dispose();}
+});
+test('native glTF factors and all imported standard maps retain their material identity',async()=>{
+ const manager=new PbrTextureManager(1),map=new Map();try{
+ globalThis.fixtureScene=()=>{const root=new THREE.Group(),m=new THREE.MeshPhysicalMaterial({name:'Panel',color:'#ffffff',roughness:.8,metalness:.65,emissive:new THREE.Color(.65,.65,.65),emissiveIntensity:1,opacity:.6,transparent:true,ior:1.6,transmission:.2});for(const key of ['map','normalMap','roughnessMap','metalnessMap','emissiveMap'])m[key]=new THREE.Texture({width:1,height:1});root.add(new THREE.Mesh(new THREE.BoxGeometry(),m));return root;};
+ const result=await importModelFromFile(file,true,manager,map),m=result.materials[0];assert(m.hasCustomAlbedo&&m.hasCustomNormal&&m.hasCustomRoughness&&m.hasCustomMetalness&&m.hasCustomEmissive&&m.hasCustomOpacity);assert(Math.abs(m.emissiveIntensity-.65)<1e-7);assert.equal(m.surfaceOpacity,.6);assert.equal(m.ior,1.6);assert.equal(m.transmission,.2);assert.equal(manager.customLeases.size,1);
+ }finally{manager.dispose();}
+});
+function grayscale16(){
+ const crc=b=>{let c=0xffffffff;for(const n of b){c^=n;for(let k=0;k<8;k++)c=(c>>>1)^((c&1)?0xedb88320:0);}return(c^0xffffffff)>>>0;};
+ const chunk=(type,b)=>{const x=Buffer.alloc(12+b.length);x.writeUInt32BE(b.length);x.write(type,4);b.copy(x,8);x.writeUInt32BE(crc(x.subarray(4,8+b.length)),8+b.length);return x;};
+ const h=Buffer.alloc(13);h.writeUInt32BE(2);h.writeUInt32BE(2,4);h[8]=16;h[9]=0;
+ return new Uint8Array(Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',h),chunk('IDAT',deflateSync(Buffer.from([0,0,1,255,254,0,16,17,128,129]))),chunk('IEND',Buffer.alloc(0))]));
+}
+test('16-bit Height uses immutable base, real tessellated BVH and exact zero restore',async()=>{
+ const height=await decodeNomadHeightPNG(grayscale16(),true);assert.equal(height.bitDepth,16);assert.deepEqual([...height.samples],[1,65534,4113,32897]);
+ const original=new THREE.BoxGeometry(),mesh=new THREE.Mesh(original),root=new THREE.Group();root.add(mesh);mesh.userData.materialId='x';const project={group:root,meshMap:new Map([['x',[mesh]]]),materials:[]},owner=new HeightSession();const bytes=original.attributes.position.array.slice();
+ const spec={id:'x',uvScale:1,displacementPreview:'height',displacementStrength:.6},fields=new Map([['x',height]]);
+ const dispose=b=>{for(const key of ['bvhTexture','triPosTexture','triNormTexture','triUvTexture'])b[key].dispose();};
+ const bvh=owner.update(project,root,[spec],fields);assert.equal(bvh.triangleCount,12288);assert.equal(spec.displacementTriangles,12288);assert.notEqual(mesh.geometry,original);assert.deepEqual(original.attributes.position.array,bytes);dispose(bvh);
+ spec.displacementStrength=0;const zero=owner.update(project,root,[spec]);assert.equal(zero.triangleCount,12);assert.equal(mesh.geometry,original);assert.deepEqual(original.attributes.position.array,bytes);dispose(zero);
+ spec.displacementStrength=.6;const dense=new THREE.PlaneGeometry(1,1,200,200),other=new THREE.Mesh(dense);root.add(other);project.meshMap.set('x',[mesh,other]);assert.throws(()=>owner.update(project,root,[spec]),/65,536/);assert.equal(mesh.geometry,original);assert.equal(other.geometry,dense);owner.restore();original.dispose();dense.dispose();
+});
+
+test('Height decode cancelled by Restore cannot publish a late source or geometry',async()=>{
+ const manager=new PbrTextureManager(1),e=engine(manager),original=new THREE.BoxGeometry(),mesh=new THREE.Mesh(original),root=new THREE.Group();root.add(mesh);mesh.userData.materialId='a';
+ Object.assign(e,{currentProject:{group:root,meshMap:new Map([['a',[mesh]]]),materials:e.materials},projectRoot:root,height:new HeightSession(),heightRequests:new Map()});
+ let finish;const slow={name:'slow.png',size:100,arrayBuffer:()=>new Promise(resolve=>finish=resolve)};
+ try{
+  const upload=e.uploadMaterialTexture('a','displacement',slow);e.cancelMaterialTextureUpload('a');finish(grayscale16().buffer);
+  await assert.rejects(upload,{name:'AbortError'});assert.equal(e.height.fields.size,0);assert.equal(mesh.geometry,original);assert.equal(e.heightRequests.size,0);
+ }finally{manager.dispose();original.dispose();}
 });

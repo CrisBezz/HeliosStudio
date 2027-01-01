@@ -1,3 +1,6 @@
+## 1 January 2027 — 0.1.7 current priority
+Standalone seven-channel PBR, imported metalness/opacity/emission and true bounded Height delivered; landscape compact dock, factor controls alongside map cards, actual sized PNG output. H1/H2 and accepted presets preserved. Verify with real artist projects and user iPad. Portable scene/lighting setup and optional multi-map material library remain future candidates; standalone is distinct from BoxLab, and Height is intentionally a separate render-session PNG, not standard GLB geometry. No unbounded displacement or new rendering kernel.
+
 ## 18 November 2026 — H2 / Helios Studio 0.1.6
 
 BoxLab .1192 Guided Unwrap is user PASS and protected. Helios uses latest-project-request ownership for file imports and built-in project choices. Obsolete file reads and parsed roots cannot publish. Staging texture managers are allocated after successful current parsing. Failed imports preserve the previous scene. Texture upload tokens guard the decode write, lease cleanup and subsequent material update. Restore, preset changes, material removal, project replacement and disposal invalidate stale uploads. The file picker is bound to the current engine and project. Same-material concurrent uploads retain the H1 wait behavior. UV3 is next for BoxLab.
